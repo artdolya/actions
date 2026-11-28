@@ -32,7 +32,7 @@ runs:
   using: "composite"
   steps:
     - name: Checkout
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
 
     - name: Check for .NET Version Env Var
       id: check_dotnet
@@ -48,7 +48,7 @@ runs:
 
     - name: Setup .NET ${{ inputs.dotnet-version }}
       if: env.setup_required == 'true'
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet
       with:
         dotnet-version: '${{ inputs.dotnet-version }}'
 
@@ -96,7 +96,7 @@ runs:
         fi
 
     - name: Get Release Notes
-      uses: actions/github-script@v6
+      uses: actions/github-script@v9
       if: ${{ steps.publish-nuget.outputs.configured == 'true' }}
       id: release-notes
       env:
