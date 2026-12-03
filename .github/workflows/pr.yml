@@ -26,3 +26,6 @@ jobs:
       contents: write
       pull-requests: read
     uses: ./.github/workflows/tag-pr.yml
+    with:
+      version_format: major.minor
+      pr_base: next

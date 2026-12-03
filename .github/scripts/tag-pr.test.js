@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const tagPullRequest = require('./tag-pr');
 
-function fixture() {
+function fixture(options, version = '0.0.40-PR012-12') {
     const repository = {id: 30, default_branch: 'master'};
     const pr = {
         number: 12,
@@ -25,8 +25,7 @@ function fixture() {
             git: {createRef: async ref => writes.push(ref)}
         }
     };
-    const version = '0.0.40-PR012-12';
-    const run = () => tagPullRequest({github, context: {repo, payload}, core: {info() {}}}, version);
+    const run = () => tagPullRequest({github, context: {repo, payload}, core: {info() {}}}, version, options);
     return {pr, payload, tags, writes, version, run};
 }
 
@@ -69,4 +68,19 @@ test('a direct PR event still tags the open head reported by GitHub', async () =
     payload.pull_request = structuredClone(pr);
     delete payload.workflow_run;
     assert.equal(await run(), version);
+});
+
+test('changing formats on the same PR head ignores incompatible tags and matches the prefix literally', async () => {
+    const options = { versionFormat: 'major.minor', prPrefix: 'R.+', prNumberWidth: 2, sequenceWidth: 3 };
+    const { run, pr, tags, writes, version } = fixture(options, '1.1-R.+12-023');
+    const commit = { sha: pr.head.sha };
+    for (const name of ['0.0.1-PR012-01', '1.1.0-R.+12-050', '1.1-Raa12-050', '1.1-R.+012-050',
+        '1.1-R.+12-50', '1.1-R.+12-0050', '1.1-R.+120-050']) {
+        tags.push({ name, commit });
+    }
+    assert.equal(await run(), version);
+    assert.equal(writes.length, 1);
+    tags.push({ name: '1.1-R.+12-1000', commit });
+    assert.equal(await run(), '1.1-R.+12-1000');
+    assert.equal(writes.length, 1);
 });

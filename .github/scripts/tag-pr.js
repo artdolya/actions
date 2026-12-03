@@ -1,4 +1,6 @@
-module.exports = async function tagPullRequest({github, context, core}, version) {
+const { pullRequestTagPattern } = require('../../version/stamp/tag-format');
+
+module.exports = async function tagPullRequest({github, context, core}, version, options = {}) {
     const {pull_request, workflow_run, repository} = context.payload;
     const candidate = pull_request ?? workflow_run.pull_requests[0];
     const expected = candidate.head;
@@ -16,8 +18,7 @@ module.exports = async function tagPullRequest({github, context, core}, version)
         return '';
     }
 
-    const prNumber = String(pr.number).padStart(3, '0');
-    const pattern = new RegExp(`^\\d+\\.\\d+\\.\\d+-PR${prNumber}-(?:\\d{2}|[1-9]\\d{2,})$`);
+    const pattern = pullRequestTagPattern(pr.number, options);
     const existing = tags.filter(tag => tag.commit.sha === pr.head.sha && pattern.test(tag.name))
         .sort((a, b) => b.name.localeCompare(a.name, 'en', {numeric: true}))[0];
     if (existing) {

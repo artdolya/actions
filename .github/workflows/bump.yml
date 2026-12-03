@@ -27,3 +27,4 @@ jobs:
         uses: ./version/stamp
         with:
           push_tag: 'true'
+          version_format: major.minor

@@ -3,6 +3,26 @@ name: Tag PR commit
 on:
   workflow_call:
     inputs:
+      version_format:
+        description: Release version components (major.minor.patch or major.minor).
+        type: string
+        default: major.minor.patch
+      pr_base:
+        description: Use the current release version (current) or the next release version (next).
+        type: string
+        default: current
+      pr_prefix:
+        description: Literal prefix immediately before the PR number.
+        type: string
+        default: PR
+      pr_number_width:
+        description: Minimum number of digits in the PR number.
+        type: number
+        default: 3
+      sequence_width:
+        description: Minimum number of digits in the workflow run number.
+        type: number
+        default: 2
       validated_workflow_path:
         description: Workflow file that validated the PR head for a workflow_run caller.
         type: string
@@ -57,6 +77,11 @@ jobs:
         id: stamp
         uses: ./.shared-actions/version/stamp
         with:
+          version_format: ${{ inputs.version_format }}
+          pr_base: ${{ inputs.pr_base }}
+          pr_prefix: ${{ inputs.pr_prefix }}
+          pr_number_width: ${{ inputs.pr_number_width }}
+          sequence_width: ${{ inputs.sequence_width }}
           pr_number: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
           sequence: ${{ github.event.workflow_run.run_number || github.run_number }}
 
@@ -65,8 +90,17 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           VERSION: ${{ steps.stamp.outputs.version }}
+          VERSION_FORMAT: ${{ inputs.version_format }}
+          PR_PREFIX: ${{ inputs.pr_prefix }}
+          PR_NUMBER_WIDTH: ${{ inputs.pr_number_width }}
+          SEQUENCE_WIDTH: ${{ inputs.sequence_width }}
         with:
           result-encoding: string
           script: |
             const tagPullRequest = require('./.shared-actions/.github/scripts/tag-pr.js')
-            return await tagPullRequest({github, context, core}, process.env.VERSION)
+            return await tagPullRequest({github, context, core}, process.env.VERSION, {
+              versionFormat: process.env.VERSION_FORMAT,
+              prPrefix: process.env.PR_PREFIX,
+              prNumberWidth: process.env.PR_NUMBER_WIDTH,
+              sequenceWidth: process.env.SEQUENCE_WIDTH
+            })

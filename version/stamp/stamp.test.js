@@ -59,6 +59,38 @@ test('completed workflow runs require valid PR inputs and cannot push a release 
     }
 });
 
+test('the Actions PR previews the next two-part master tag', t => {
+    const { git, commit, stamp } = repository(t);
+    git('tag', '1.0');
+    git('tag', '50.0.0');
+    git('tag', '0.0.1-PR001-01');
+    commit();
+    const settings = { INPUT_VERSION_FORMAT: 'major.minor', INPUT_PR_BASE: 'next', INPUT_PR_NUMBER: '1', INPUT_SEQUENCE: '1' };
+    assert.equal(stamp(settings).output, 'version=1.1-PR001-01');
+    const master = { ...settings, GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/master' };
+    assert.equal(stamp(master).output, 'version=1.1');
+    git('tag', '1.1');
+    assert.equal(stamp(master).output, 'version=1.1');
+    git('tag', '1.9');
+    git('tag', '1.10');
+    assert.equal(stamp({ ...settings, INPUT_PR_BASE: 'current' }).output, 'version=1.10-PR001-01');
+    assert.equal(stamp(settings).output, 'version=1.11-PR001-01');
+});
+
+test('custom prefix and widths work for padded and overflowing numbers', t => {
+    const { stamp } = repository(t);
+    const inputs = { INPUT_BASE_VERSION: '2.5.9', INPUT_PR_PREFIX: 'Review+', INPUT_PR_NUMBER_WIDTH: '1', INPUT_SEQUENCE_WIDTH: '4' };
+    assert.equal(stamp(inputs).output, 'version=2.5.9-Review+3-0004');
+    assert.equal(stamp({ ...inputs, INPUT_PR_NUMBER: '12345', INPUT_SEQUENCE: '10000' }).output, 'version=2.5.9-Review+12345-10000');
+    assert.equal(stamp({ ...inputs, INPUT_PR_PREFIX: '', INPUT_SEQUENCE_WIDTH: '0' }).output, 'version=2.5.9-3-4');
+    for (const invalid of [
+        { INPUT_VERSION_FORMAT: 'major' }, { INPUT_VERSION_FORMAT: 'major.minor' }, { INPUT_PR_BASE: 'invalid' },
+        { INPUT_PR_NUMBER_WIDTH: '-1' }, { INPUT_SEQUENCE_WIDTH: '2.5' }, { INPUT_PR_PREFIX: 'invalid..prefix' }
+    ]) {
+        assert.equal(stamp({ ...inputs, ...invalid }).status, 1);
+    }
+});
+
 test('master tagging publishes once and a rerun reuses that commit’s release tag', t => {
     const { dir, git, stamp } = repository(t);
     const origin = join(dir, 'origin.git');

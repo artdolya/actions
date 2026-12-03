@@ -1,22 +1,18 @@
 const { appendFileSync } = require('node:fs');
 const { execFileSync } = require('node:child_process');
 
-const releaseVersion = /^\d+\.\d+\.\d+$/;
+const { releasePattern, nextVersion, formatPullRequestTag } = require('./tag-format');
 
-function latestRelease(...filters) {
+function latestRelease(pattern, ...filters) {
     const tags = execFileSync('git', ['tag', '--list', '--sort=-version:refname', ...filters], { encoding: 'utf8' });
-    return tags.split(/\r?\n/).find(tag => releaseVersion.test(tag));
-}
-
-function decimal(value, name, width) {
-    if (!/^\d+$/.test(value)) {
-        throw new Error(`${name} must be a decimal integer.`);
-    }
-    return value.replace(/^0+(?=\d)/, '').padStart(width, '0');
+    return tags.split(/\r?\n/).find(tag => pattern.test(tag));
 }
 
 function serviceVersion() {
     const explicitBase = process.env.INPUT_BASE_VERSION;
+    const versionFormat = process.env.INPUT_VERSION_FORMAT ?? 'major.minor.patch';
+    const pattern = releasePattern(versionFormat);
+    const initial = versionFormat === 'major.minor' ? '0.0' : '0.0.1';
     const pushTag = (process.env.INPUT_PUSH_TAG || 'false').toLowerCase();
     const event = process.env.GITHUB_EVENT_NAME;
     const isPullRequest = ['pull_request', 'pull_request_target', 'workflow_run'].includes(event);
@@ -32,30 +28,33 @@ function serviceVersion() {
     if (publish && !isMaster) {
         throw new Error('A release tag can only be pushed on master.');
     }
-    if (explicitBase && !releaseVersion.test(explicitBase)) {
-        throw new Error('base_version must have the form major.minor.patch.');
+    if (explicitBase && !pattern.test(explicitBase)) {
+        throw new Error('base_version must have the form ' + versionFormat + '.');
     }
 
     const sha = process.env.GITHUB_SHA;
     if (isMaster && (publish || !explicitBase)) {
-        const existing = latestRelease('--points-at', sha);
+        const existing = latestRelease(pattern, '--points-at', sha);
         if (existing) {
             return existing;
         }
     }
 
     if (isPullRequest) {
-        const base = explicitBase || latestRelease('--merged', 'HEAD') || '0.0.1';
-        const number = decimal(process.env.INPUT_PR_NUMBER, 'pr_number', 3);
-        if (number === '000') {
-            throw new Error('pr_number must be positive.');
+        const base = explicitBase || latestRelease(pattern, '--merged', 'HEAD') || initial;
+        const prBase = process.env.INPUT_PR_BASE ?? 'current';
+        if (prBase !== 'current' && prBase !== 'next') {
+            throw new Error('pr_base must be current or next.');
         }
-        const sequence = decimal(process.env.INPUT_SEQUENCE, 'sequence', 2);
-        return `${base}-PR${number}-${sequence}`;
+        return formatPullRequestTag(prBase === 'next' ? nextVersion(base) : base,
+            process.env.INPUT_PR_NUMBER, process.env.INPUT_SEQUENCE, {
+                prPrefix: process.env.INPUT_PR_PREFIX,
+                prNumberWidth: process.env.INPUT_PR_NUMBER_WIDTH,
+                sequenceWidth: process.env.INPUT_SEQUENCE_WIDTH
+            });
     }
-    const base = explicitBase || latestRelease() || '0.0.1';
-    const [major, minor, patch] = base.split('.');
-    const version = `${major}.${minor}.${BigInt(patch) + 1n}`;
+    const base = explicitBase || latestRelease(pattern) || initial;
+    const version = nextVersion(base);
     if (publish) {
         execFileSync('git', ['push', 'origin', `${sha}:refs/tags/${version}`], { stdio: 'inherit' });
     }

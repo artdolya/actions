@@ -7,25 +7,70 @@ on:
         description: GHCR package names published by the caller, one per line.
         type: string
         default: ''
-  pull_request_target:
-    branches: [master]
-    types: [closed]
+      version_format:
+        description: Release version format used when tagging the PR.
+        type: string
+        default: major.minor.patch
+      pr_prefix:
+        description: Prefix before the PR number.
+        type: string
+        default: PR
+      pr_number_width:
+        description: Minimum number of digits in the PR number.
+        type: number
+        default: 3
+      sequence_width:
+        description: Minimum number of digits in the build sequence.
+        type: number
+        default: 2
 
 permissions: {}
 
-env:
-  PR_TAG_PATTERN: '^\d+\.\d+\.\d+-PR{pr}-(?:\d{2}|[1-9]\d{2,})$'
-
 jobs:
-  tags:
-    name: Cleanup tags
+  format:
+    name: Match this PR's tags
     if: >-
       github.event_name == 'pull_request_target' && github.event.action == 'closed' &&
       github.event.pull_request.merged == true &&
       github.event.pull_request.base.ref == github.event.repository.default_branch
     runs-on: ubuntu-latest
     permissions:
+      contents: read
+    outputs:
+      pattern: ${{ steps.format.outputs.result }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - id: format
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          VERSION_FORMAT: ${{ inputs.version_format }}
+          PR_PREFIX: ${{ inputs.pr_prefix }}
+          PR_NUMBER_WIDTH: ${{ inputs.pr_number_width }}
+          SEQUENCE_WIDTH: ${{ inputs.sequence_width }}
+        with:
+          result-encoding: string
+          script: |
+            const {pullRequestTagPattern} = require('./version/stamp/tag-format')
+            return pullRequestTagPattern(context.payload.pull_request.number, {
+              versionFormat: process.env.VERSION_FORMAT,
+              prPrefix: process.env.PR_PREFIX,
+              prNumberWidth: process.env.PR_NUMBER_WIDTH,
+              sequenceWidth: process.env.SEQUENCE_WIDTH
+            }).source
+
+  tags:
+    name: Cleanup tags
+    needs: format
+    if: needs.format.outputs.pattern != ''
+    runs-on: ubuntu-latest
+    permissions:
       contents: write
+    env:
+      PR_TAG_PATTERN: ${{ needs.format.outputs.pattern }}
     concurrency:
       group: pr-tags-${{ github.event.pull_request.number }}
       queue: max
@@ -34,8 +79,7 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
-            const pr = String(context.payload.pull_request.number).padStart(3, '0')
-            const pattern = new RegExp(process.env.PR_TAG_PATTERN.replace('{pr}', pr))
+            const pattern = new RegExp(process.env.PR_TAG_PATTERN)
             const tags = await github.paginate('GET /repos/{owner}/{repo}/tags', {...context.repo, per_page: 100})
             const matching = tags.filter(tag => pattern.test(tag.name))
             core.info(`Found ${matching.length} Git tags for PR #${context.payload.pull_request.number}.`)
@@ -50,13 +94,13 @@ jobs:
 
   images:
     name: Cleanup Docker images
-    if: >-
-      inputs.images && github.event_name == 'pull_request_target' && github.event.action == 'closed' &&
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.base.ref == github.event.repository.default_branch
+    needs: format
+    if: inputs.images && needs.format.outputs.pattern != ''
     runs-on: ubuntu-latest
     permissions:
       packages: write
+    env:
+      PR_TAG_PATTERN: ${{ needs.format.outputs.pattern }}
     steps:
       - name: Find PR images
         id: find
@@ -65,8 +109,7 @@ jobs:
           IMAGES: ${{ inputs.images }}
         with:
           script: |
-            const pr = String(context.payload.pull_request.number).padStart(3, '0')
-            const pattern = new RegExp(process.env.PR_TAG_PATTERN.replace('{pr}', pr))
+            const pattern = new RegExp(process.env.PR_TAG_PATTERN)
             const names = new Set(process.env.IMAGES.split(/\s+/).filter(Boolean))
             const path = '/orgs/{org}/packages/container/{package_name}'
             const candidates = []
@@ -98,8 +141,7 @@ jobs:
           CANDIDATES: ${{ steps.find.outputs.result }}
         with:
           script: |
-            const pr = String(context.payload.pull_request.number).padStart(3, '0')
-            const pattern = new RegExp(process.env.PR_TAG_PATTERN.replace('{pr}', pr))
+            const pattern = new RegExp(process.env.PR_TAG_PATTERN)
             const path = '/orgs/{org}/packages/container/{package_name}'
             for (const {name, ids} of JSON.parse(process.env.CANDIDATES)) {
               const pkg = {org: context.repo.owner, package_name: name}
