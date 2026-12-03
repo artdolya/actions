@@ -11,7 +11,7 @@ Reusable GitHub Actions for versioning, pull request tags, .NET builds, and Terr
 | [cleanup-pr.yml](.github/workflows/cleanup-pr.yml) | Remove temporary Git tags and, optionally, linked GHCR image versions after a PR merges. |
 | [terraform/setup](terraform/setup/action.yaml) | Install the Terraform CLI. The `terraform_version` input defaults to `1.17.2`. |
 
-The examples use `@master`. To pin a consumer, use a commit SHA or release tag from this repository that contains the action or workflow.
+The examples use `@master`. To test changes across branches, open the Actions PR first. Its **Tag this repository's PR** workflow runs the tests and tags the head commit. Use that exact tag after `@` in the consumer workflow. Each new Actions PR head gets its own tag, so the consumer can choose when to adopt it. Cleanup removes these temporary tags on merge. Update the consumer to the corresponding stable Actions tag when it becomes available.
 
 ## Tag pull requests
 

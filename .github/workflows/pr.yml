@@ -1,14 +1,26 @@
 name: Tag this repository's PR
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [master]
     types: [opened, synchronize, reopened]
 
 permissions: {}
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: node --test .github/scripts/tag-pr.test.js version/stamp/stamp.test.js
+
   tag:
+    needs: test
     if: github.event.pull_request.head.repo.id == github.event.repository.id
     permissions:
       contents: write
