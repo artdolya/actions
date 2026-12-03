@@ -1,0 +1,30 @@
+name: Tag master
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: tag-actions-master
+  queue: max
+
+jobs:
+  tag:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Test PR tagging and version stamping
+        run: node --test .github/scripts/tag-pr.test.js version/stamp/stamp.test.js
+
+      - name: Tag the commit
+        uses: ./version/stamp
+        with:
+          push_tag: 'true'
+          version_format: major.minor
