@@ -1,0 +1,23 @@
+name: Stamp a service version
+description: Calculate a PR or master version and optionally publish a master release tag.
+inputs:
+  base_version:
+    description: Base version (major.minor.patch). When omitted, discover it from the checked-out repository's release tags.
+    required: false
+  push_tag:
+    description: Publish the version as a Git tag on a master push or manual run. Requires a checkout with full tag history and contents write permission.
+    required: false
+    default: 'false'
+  pr_number:
+    description: Pull request number. Defaults to the triggering pull request. Pass it explicitly for a completed PR workflow run.
+    required: false
+    default: ${{ github.event.number }}
+  sequence:
+    description: Application sequence number for a pull request build.
+    required: false
+outputs:
+  version:
+    description: Version to use when building or tagging the service artifact.
+runs:
+  using: node24
+  main: stamp.js

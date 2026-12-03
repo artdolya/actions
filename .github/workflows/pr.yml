@@ -1,0 +1,16 @@
+name: Tag this repository's PR
+
+on:
+  pull_request_target:
+    branches: [master]
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  tag:
+    if: github.event.pull_request.head.repo.id == github.event.repository.id
+    permissions:
+      contents: write
+      pull-requests: read
+    uses: ./.github/workflows/tag-pr.yml

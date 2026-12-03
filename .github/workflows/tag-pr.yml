@@ -1,0 +1,72 @@
+name: Tag PR commit
+
+on:
+  workflow_call:
+    inputs:
+      validated_workflow_path:
+        description: Workflow file that validated the PR head for a workflow_run caller.
+        type: string
+        default: ''
+    outputs:
+      tag:
+        description: Git tag for the PR head, empty if the PR is no longer current.
+        value: ${{ jobs.tag.outputs.tag }}
+
+permissions: {}
+
+jobs:
+  tag:
+    name: Tag PR commit
+    if: >-
+      ((github.event_name == 'pull_request_target' ||
+        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.repository.id)) &&
+       contains(fromJSON('["opened","synchronize","reopened"]'), github.event.action) &&
+       github.event.pull_request.base.ref == github.event.repository.default_branch) ||
+      (github.event_name == 'workflow_run' && github.event.action == 'completed' &&
+       inputs.validated_workflow_path != '' && github.event.workflow_run.path == inputs.validated_workflow_path &&
+       github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.id == github.event.repository.id &&
+       github.event.workflow_run.pull_requests[0].base.ref == github.event.repository.default_branch &&
+       github.event.workflow_run.pull_requests[0].head.sha == github.event.workflow_run.head_sha)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    concurrency:
+      group: pr-tags-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+      queue: max
+    outputs:
+      tag: ${{ steps.tag.outputs.result }}
+    steps:
+      - name: Fetch the caller's release history
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the shared actions at this workflow's revision
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shared-actions
+          persist-credentials: false
+
+      - name: Calculate PR version
+        id: stamp
+        uses: ./.shared-actions/version/stamp
+        with:
+          pr_number: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          sequence: ${{ github.event.workflow_run.run_number || github.run_number }}
+
+      - name: Tag the current feature branch commit
+        id: tag
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          VERSION: ${{ steps.stamp.outputs.version }}
+        with:
+          result-encoding: string
+          script: |
+            const tagPullRequest = require('./.shared-actions/.github/scripts/tag-pr.js')
+            return await tagPullRequest({github, context, core}, process.env.VERSION)

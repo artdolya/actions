@@ -1,0 +1,14 @@
+name: Set up Terraform
+description: Install the Terraform CLI for a deployment workflow.
+inputs:
+  terraform_version:
+    description: Terraform CLI version to install.
+    required: false
+    default: '1.17.2'
+runs:
+  using: composite
+  steps:
+    - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+      with:
+        terraform_version: ${{ inputs.terraform_version }}
+        terraform_wrapper: 'false'
