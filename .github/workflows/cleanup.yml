@@ -1,0 +1,17 @@
+name: Clean up this repository's merged PR
+
+on:
+  pull_request_target:
+    branches: [master]
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cleanup:
+    if: github.event.pull_request.merged == true
+    permissions:
+      contents: write
+    uses: ./.github/workflows/cleanup-pr.yml
+    with:
+      version_format: major.minor
