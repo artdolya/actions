@@ -1,11 +1,15 @@
 const { appendFileSync } = require('node:fs');
 const { execFileSync } = require('node:child_process');
 
-const { releasePattern, nextVersion, formatPullRequestTag } = require('./tag-format');
+const { releasePattern, nextVersion, formatPullRequestTag, nextPullRequestSequence } = require('./tag-format');
+
+function listTags(...filters) {
+    const tags = execFileSync('git', ['tag', '--list', '--sort=-version:refname', ...filters], { encoding: 'utf8' });
+    return tags.split(/\r?\n/);
+}
 
 function latestRelease(pattern, ...filters) {
-    const tags = execFileSync('git', ['tag', '--list', '--sort=-version:refname', ...filters], { encoding: 'utf8' });
-    return tags.split(/\r?\n/).find(tag => pattern.test(tag));
+    return listTags(...filters).find(tag => pattern.test(tag));
 }
 
 function serviceVersion() {
@@ -46,12 +50,15 @@ function serviceVersion() {
         if (prBase !== 'current' && prBase !== 'next') {
             throw new Error('pr_base must be current or next.');
         }
-        return formatPullRequestTag(prBase === 'next' ? nextVersion(base) : base,
-            process.env.INPUT_PR_NUMBER, process.env.INPUT_SEQUENCE, {
-                prPrefix: process.env.INPUT_PR_PREFIX,
-                prNumberWidth: process.env.INPUT_PR_NUMBER_WIDTH,
-                sequenceWidth: process.env.INPUT_SEQUENCE_WIDTH
-            });
+        const prNumber = process.env.INPUT_PR_NUMBER;
+        const options = {
+            versionFormat,
+            prPrefix: process.env.INPUT_PR_PREFIX,
+            prNumberWidth: process.env.INPUT_PR_NUMBER_WIDTH,
+            sequenceWidth: process.env.INPUT_SEQUENCE_WIDTH
+        };
+        const sequence = process.env.INPUT_SEQUENCE || nextPullRequestSequence(listTags(), prNumber, options);
+        return formatPullRequestTag(prBase === 'next' ? nextVersion(base) : base, prNumber, sequence, options);
     }
     const base = explicitBase || latestRelease(pattern) || initial;
     const version = nextVersion(base);

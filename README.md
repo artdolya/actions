@@ -15,7 +15,7 @@ The examples use `@master`. To test changes across branches, open the Actions PR
 
 ## Tag pull requests
 
-The following caller tags a feature branch when its PR opens, receives a new head, or reopens. With release `0.0.41`, PR 3, and workflow run 4, the default tag is `0.0.41-PR003-04`. The run number counts runs of the caller's workflow across PRs. Reruns reuse the tag for the same PR and commit in the configured format. The workflow returns it as `needs.tag.outputs.tag`. A stale or closed PR returns an empty output.
+The following caller tags a feature branch when its PR opens, receives a new head, or reopens. With release `0.0.41`, the first tagged head of PR 3 gets `0.0.41-PR003-01`. Each later head gets one more than the highest sequence among that PR's tags, so every PR counts from 01. Reruns reuse the tag for the same PR and commit in the configured format. The workflow returns it as `needs.tag.outputs.tag`. A stale or closed PR returns an empty output.
 
 ```yaml
 name: Tag PR
@@ -40,11 +40,11 @@ The caller can configure how PR tags are formed. Both `tag-pr.yml` and `version/
 | `pr_base` | `current` | `current` uses the stable version on the PR's base branch. `next` increments the final component before adding the PR suffix. |
 | `pr_prefix` | `PR` | Literal text immediately before the PR number. It must be valid inside a Git tag. |
 | `pr_number_width` | `3` | Minimum digits in the PR number, from 0 to 255. Use 0 for no padding. |
-| `sequence_width` | `2` | Minimum digits in the workflow run number, from 0 to 255. Use 0 for no padding. |
+| `sequence_width` | `2` | Minimum digits in the PR sequence, from 0 to 255. Use 0 for no padding. |
 
-This repository uses `major.minor` and `next`. With stable tag `1.0`, PR 1 on workflow run 1 produces `1.1-PR001-01`. A caller that also sets `pr_prefix: Review`, `pr_number_width: 2`, and `sequence_width: 3` gets `1.1-Review01-001` for those inputs. Padding preserves every digit when a number exceeds the width. [Actions PR configuration](.github/workflows/pr.yml)
+This repository uses `major.minor` and `next`. With stable tag `1.0`, the first tagged head of PR 1 gets `1.1-PR001-01`. A caller that also sets `pr_prefix: Review`, `pr_number_width: 2`, and `sequence_width: 3` gets `1.1-Review01-001` for those inputs. Padding preserves every digit when a number exceeds the width. [Actions PR configuration](.github/workflows/pr.yml)
 
-To tag only after a successful PR build, call the same workflow on `workflow_run` and supply the build workflow's repository-relative path. In this example the caller's CI workflow is named `Build`, lives at `.github/workflows/build.yml`, and runs on `pull_request`. The tag uses that build's run number. The workflow checks the source repository, build result, and current PR head before creating a tag.
+To tag only after a successful PR build, call the same workflow on `workflow_run` and supply the build workflow's repository-relative path. In this example the caller's CI workflow is named `Build`, lives at `.github/workflows/build.yml`, and runs on `pull_request`. The sequence is counted from the PR's tags in the same way. The workflow checks the source repository, build result, and current PR head before creating a tag.
 
 ```yaml
 name: Tag validated PR
@@ -88,7 +88,7 @@ For GHCR cleanup, pass organization-owned container package names in the multili
 
 ## Stamp a version
 
-With a full checkout, `version/stamp` discovers the highest numeric release tag matching `version_format`. For a PR, it uses tags reachable from the checked-out base. Callers can also pass `base_version`, `pr_number`, and `sequence` explicitly. The `version` output determines the artifact version.
+With a full checkout, `version/stamp` discovers the highest numeric release tag matching `version_format`. For a PR, it uses tags reachable from the checked-out base. A PR version continues after the highest sequence among that PR's tags in the checkout and starts at 01. Callers can also pass `base_version`, `pr_number`, and `sequence` explicitly. The `version` output determines the artifact version.
 
 ```yaml
 - uses: actions/checkout@v7
@@ -96,8 +96,6 @@ With a full checkout, `version/stamp` discovers the highest numeric release tag 
     fetch-depth: 0
 - id: stamp
   uses: artdolya/actions/version/stamp@master
-  with:
-    sequence: ${{ github.run_number }}
 ```
 
 A push or manual run on `master` increments the final component of `version_format`. Use the same `version_format` for your PR and stable release workflows. For this repository, the next stable tag after `1.0` is `1.1`. When there is no matching release history, the three-component format starts from `0.0.1` and the two-component format starts from `0.0`. Use `push_tag: 'true'` after validation and grant `contents: write` to tag the commit. Serialize release tag writers in each repository so concurrent merges receive distinct versions. [This repository's tagging workflow](.github/workflows/bump.yml)

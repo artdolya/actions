@@ -28,7 +28,7 @@ inputs:
     required: false
     default: ${{ github.event.number }}
   sequence:
-    description: Application sequence number for a pull request build.
+    description: Sequence number for a pull request build. Defaults to one more than the highest sequence among the pull request's tags in the checkout, starting at 1.
     required: false
 outputs:
   version:

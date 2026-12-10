@@ -52,11 +52,31 @@ test('PR versions use the latest release reachable from the checked-out base', t
 
 test('completed workflow runs require valid PR inputs and cannot push a release tag', t => {
     const { stamp } = repository(t);
-    for (const inputs of [{ INPUT_PR_NUMBER: '' }, { INPUT_PR_NUMBER: '0' }, { INPUT_SEQUENCE: '' }, { INPUT_PUSH_TAG: 'true' }]) {
+    for (const inputs of [{ INPUT_PR_NUMBER: '' }, { INPUT_PR_NUMBER: '0' }, { INPUT_SEQUENCE: 'four' }, { INPUT_PUSH_TAG: 'true' }]) {
         const result = stamp({ GITHUB_EVENT_NAME: 'workflow_run', ...inputs });
         assert.equal(result.status, 1);
         assert.equal(result.output, '');
     }
+});
+
+test('without a sequence, a PR starts at 01 and continues after the highest of its own tags', t => {
+    const { git, stamp } = repository(t);
+    git('tag', '0.0.40');
+    const counted = { INPUT_SEQUENCE: '' };
+    assert.deepEqual(stamp(counted), { status: 0, stderr: '', output: 'version=0.0.40-PR003-01' });
+    // Other pull requests and another version format do not count.
+    for (const tag of ['0.0.40-PR003-01', '0.0.40-PR004-07', '0.0.40-PR030-09', '1.1-PR003-50']) {
+        git('tag', tag);
+    }
+    assert.equal(stamp(counted).output, 'version=0.0.40-PR003-02');
+    // A tag that the same pull request received on an earlier base version does.
+    git('tag', '0.0.39-PR003-08');
+    assert.equal(stamp(counted).output, 'version=0.0.40-PR003-09');
+    git('tag', '0.0.40-PR003-99');
+    for (const event of ['pull_request', 'pull_request_target', 'workflow_run']) {
+        assert.equal(stamp({ ...counted, GITHUB_EVENT_NAME: event }).output, 'version=0.0.40-PR003-100');
+    }
+    assert.equal(stamp({ INPUT_SEQUENCE: '4' }).output, 'version=0.0.40-PR003-04');
 });
 
 test('the Actions PR previews the next two-part master tag', t => {
