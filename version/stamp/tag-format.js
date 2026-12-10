@@ -51,4 +51,16 @@ function pullRequestTagPattern(prNumber, options = {}) {
     return new RegExp('^' + base + '-' + label + '-' + sequence + '$');
 }
 
-module.exports = { releasePattern, nextVersion, formatPullRequestTag, pullRequestTagPattern };
+// A pull request counts its own builds: one more than the highest sequence among its tags, or 1.
+function nextPullRequestSequence(tags, prNumber, options = {}) {
+    const pattern = pullRequestTagPattern(prNumber, options);
+    let highest = 0n;
+    for (const tag of tags) {
+        if (!pattern.test(tag)) continue;
+        const sequence = BigInt(tag.slice(tag.lastIndexOf('-') + 1));
+        if (sequence > highest) highest = sequence;
+    }
+    return String(highest + 1n);
+}
+
+module.exports = { releasePattern, nextVersion, formatPullRequestTag, pullRequestTagPattern, nextPullRequestSequence };
