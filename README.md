@@ -12,7 +12,9 @@ Reusable GitHub Actions for versioning, pull request tags, .NET builds, and Terr
 | [cleanup-release.yml](.github/workflows/cleanup-release.yml) | Remove the PR tags, prereleases, GHCR image versions with their untagged parts, and NuGet package versions that a published release replaces. |
 | [terraform/setup](terraform/setup/action.yaml) | Install the Terraform CLI. The `terraform_version` input defaults to `1.17.2`. |
 
-The examples use `@master`. To test changes across branches, open the Actions PR first. Its **Tag this repository's PR** workflow runs the tests and tags the head commit. Use that exact tag after `@` in the consumer workflow. Each new Actions PR head gets its own tag, so the consumer can choose when to adopt it. Cleanup removes these temporary tags on merge. Update the consumer to the corresponding stable Actions tag when it becomes available.
+The examples use `@master`. To test changes across branches, open the Actions PR first. Its **Tag this repository's PR** workflow runs the tests and tags the head commit. Use that exact tag after `@` in the consumer workflow. Each new Actions PR head gets its own tag, so the consumer can choose when to adopt it. The master workflow removes these temporary tags when it tags the merge as a release. Update the consumer to the corresponding stable Actions tag when it becomes available.
+
+GitHub blocks the `pull_request_target` event in public repositories by default, so a workflow that starts on it never runs there. A public repository starts its PR tagging on `pull_request`, which covers PRs from its own branches, and removes PR tags after a release instead of at merge. This repository does both, in `pr.yml` and `bump.yml`.
 
 ## Tag pull requests
 
@@ -119,6 +121,8 @@ Pass container package names in `images` and NuGet package names in `packages`, 
 A build can push an image as a tagged index with untagged parts, such as the platform image and an attestation. The workflow reads each remaining tagged image from the registry and removes the untagged versions that none of them lists. An untagged version younger than one hour stays, unless it was a part of an image removed in the same run, so an image that is still being pushed is safe. An artifact attached to an image only by reference is not recognized as a part.
 
 GitHub can restore a deleted package version for 30 days.
+
+A repository without images or packages passes neither input. The workflow then removes only the tags and releases of closed PRs. This repository's `bump.yml` calls it that way after it tags a release, with `version` set to the new tag.
 
 ## Stamp a version
 

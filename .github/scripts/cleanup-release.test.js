@@ -24,6 +24,7 @@ function fixture({ownerType = 'Organization', summary} = {}) {
             9: {state: 'closed', merged: true, merge_commit_sha: 'b'.repeat(40)}
         },
         held: new Set(['a'.repeat(40)]),
+        release: '0.0.5',
         packages: {},
         releases: [],
         tags: [],
@@ -72,7 +73,7 @@ function fixture({ownerType = 'Organization', summary} = {}) {
             repos: {
                 async compareCommitsWithBasehead({basehead}) {
                     const [merge, release] = basehead.split('...');
-                    assert.equal(release, '0.0.5');
+                    assert.equal(release, world.release);
                     return {data: {behind_by: world.held.has(merge) ? 0 : 3}};
                 },
                 async deleteRelease({release_id}) {
@@ -330,6 +331,26 @@ test('removes a closed pull request\'s releases before its tags, and leaves the 
     assert.deepEqual(await untouched.run({tags: false}), {removed: [], kept: [], failed: []});
     assert.deepEqual(untouched.deleted, []);
     assert.deepEqual(untouched.routes, []);
+});
+
+test('cleans up after a two-part release in a repository without packages', async () => {
+    const {run, world, deleted, lookups} = fixture();
+    world.release = '1.4';
+    world.pulls = {
+        3: {state: 'closed', merged: true, merge_commit_sha: 'a'.repeat(40)},
+        4: {state: 'closed', merged: true, merge_commit_sha: 'c'.repeat(40)},
+        5: {state: 'open', merged: false, merge_commit_sha: null}
+    };
+    world.held = new Set(['a'.repeat(40), 'c'.repeat(40)]);
+    world.tags.push('1.3', '1.4', '1.3-PR003-01', '1.3-PR003-02', '1.4-PR004-01', '1.4-PR005-01', '1.5-PR006-01', '0.0.5-PR003-01');
+    const report = await run({versionFormat: 'major.minor'}, '1.4');
+    assert.deepEqual(deleted, ['ref tags/1.3-PR003-01', 'ref tags/1.3-PR003-02', 'ref tags/1.4-PR004-01']);
+    assert.deepEqual(report.kept.map(each => [each.name, each.reason]), [
+        ['1.4-PR005-01', 'pull request #5 is open'],
+        ['1.5-PR006-01', 'it is a candidate for 1.5, which comes after 1.4']
+    ]);
+    assert.deepEqual(report.failed, []);
+    assert.deepEqual([...lookups].sort(), [3, 4, 5]);
 });
 
 test('fails for a package that is absent, linked elsewhere or protected, and still cleans the others', async () => {
