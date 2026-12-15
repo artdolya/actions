@@ -63,4 +63,30 @@ function nextPullRequestSequence(tags, prNumber, options = {}) {
     return String(highest + 1n);
 }
 
-module.exports = { releasePattern, nextVersion, formatPullRequestTag, pullRequestTagPattern, nextPullRequestSequence };
+// Reads any pull request's tag: the release it is a candidate for, the pull request and the build. Other names give null.
+function parsePullRequestTag(tag, options = {}) {
+    const base = releasePattern(options.versionFormat).source.slice(1, -1);
+    const prefix = String(options.prPrefix ?? 'PR').replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+    // A padded number keeps its width. A longer one has no leading zero.
+    const padded = digits => '(?:[0-9]{' + digits + '}|[1-9][0-9]{' + digits + ',})';
+    const number = padded(width(options.prNumberWidth ?? 3, 'pr_number_width'));
+    const sequence = padded(width(options.sequenceWidth ?? 2, 'sequence_width'));
+    const match = new RegExp('^(' + base + ')-' + prefix + '(' + number + ')-(' + sequence + ')$').exec(tag);
+    return match && { base: match[1], number: Number(match[2]), sequence: BigInt(match[3]) };
+}
+
+// Orders two release versions of the same format by their numbers: negative, zero or positive.
+function compareVersions(left, right) {
+    const a = left.split('.').map(BigInt);
+    const b = right.split('.').map(BigInt);
+    for (let index = 0; index < Math.max(a.length, b.length); index++) {
+        const difference = (a[index] ?? 0n) - (b[index] ?? 0n);
+        if (difference !== 0n) return difference < 0n ? -1 : 1;
+    }
+    return 0;
+}
+
+module.exports = {
+    releasePattern, nextVersion, formatPullRequestTag, pullRequestTagPattern, nextPullRequestSequence,
+    parsePullRequestTag, compareVersions
+};

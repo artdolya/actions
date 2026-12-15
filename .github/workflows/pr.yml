@@ -17,7 +17,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - run: node --test .github/scripts/tag-pr.test.js version/stamp/stamp.test.js
+      - run: node --test .github/scripts/tag-pr.test.js .github/scripts/cleanup-release.test.js version/stamp/stamp.test.js
 
   tag:
     needs: test

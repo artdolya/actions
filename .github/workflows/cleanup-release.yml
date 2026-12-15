@@ -1,0 +1,90 @@
+name: Clean up released PR artifacts
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Release version just published from the default branch. Defaults to the tag of the release event.
+        type: string
+        default: ''
+      images:
+        description: GHCR package names published by the caller, separated by whitespace.
+        type: string
+        default: ''
+      packages:
+        description: NuGet package names published by the caller to GitHub Packages, separated by whitespace.
+        type: string
+        default: ''
+      tags:
+        description: Also delete the Git tags of closed PRs and the GitHub releases published from them.
+        type: boolean
+        default: true
+      dry_run:
+        description: Report what would be removed without removing it.
+        type: boolean
+        default: false
+      version_format:
+        description: Release version format used when tagging the PR.
+        type: string
+        default: major.minor.patch
+      pr_prefix:
+        description: Prefix before the PR number.
+        type: string
+        default: PR
+      pr_number_width:
+        description: Minimum number of digits in the PR number.
+        type: number
+        default: 3
+      sequence_width:
+        description: Minimum number of digits in the build sequence.
+        type: number
+        default: 2
+
+permissions: {}
+
+jobs:
+  cleanup:
+    name: Remove released PR artifacts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: read
+    steps:
+      - name: Fetch the shared actions at this workflow's revision
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shared-actions
+          persist-credentials: false
+
+      - name: Remove what the release replaces
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          VERSION: ${{ inputs.version || github.event.release.tag_name }}
+          IMAGES: ${{ inputs.images }}
+          PACKAGES: ${{ inputs.packages }}
+          TAGS: ${{ inputs.tags }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          # The registry is asked which parts the remaining images hold.
+          TOKEN: ${{ github.token }}
+          VERSION_FORMAT: ${{ inputs.version_format }}
+          PR_PREFIX: ${{ inputs.pr_prefix }}
+          PR_NUMBER_WIDTH: ${{ inputs.pr_number_width }}
+          SEQUENCE_WIDTH: ${{ inputs.sequence_width }}
+        with:
+          script: |
+            const cleanupRelease = require('./.shared-actions/.github/scripts/cleanup-release.js')
+            const names = value => value.split(/\s+/).filter(Boolean)
+            await cleanupRelease({github, context, core}, process.env.VERSION, {
+              images: names(process.env.IMAGES),
+              packages: names(process.env.PACKAGES),
+              tags: process.env.TAGS === 'true',
+              dryRun: process.env.DRY_RUN === 'true',
+              token: process.env.TOKEN,
+              versionFormat: process.env.VERSION_FORMAT,
+              prPrefix: process.env.PR_PREFIX,
+              prNumberWidth: process.env.PR_NUMBER_WIDTH,
+              sequenceWidth: process.env.SEQUENCE_WIDTH
+            })
