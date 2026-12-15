@@ -4,9 +4,16 @@ const cleanupRelease = require('./cleanup-release');
 const { parsePullRequestTag, compareVersions } = require('../../version/stamp/tag-format');
 
 const notFound = () => Object.assign(new Error('Not Found'), {status: 404});
+const NOW = Date.parse('2026-06-01T12:00:00Z');
+const OLD = '2026-05-01T00:00:00Z';
+const YOUNG = '2026-06-01T11:50:00Z';
+const digest = id => 'sha256:' + String(id).padStart(12, '0') + 'f'.repeat(52);
+const short = id => digest(id).slice(0, 19);
+const basic = text => Buffer.from(text).toString('base64');
 
 // A repository at release 0.0.5 with these pull requests:
 //   #5 closed without a merge, #6 merged and held by the release, #7 open, #9 merged after the release.
+// world.parts says which versions an image lists as its parts, and world.indexes which of those are indexes.
 function fixture({ownerType = 'Organization', summary} = {}) {
     const repository = {id: 30, full_name: 'example/service', owner: {type: ownerType}};
     const world = {
@@ -19,14 +26,18 @@ function fixture({ownerType = 'Organization', summary} = {}) {
         held: new Set(['a'.repeat(40)]),
         packages: {},
         releases: [],
-        tags: []
+        tags: [],
+        parts: {},
+        indexes: new Set(),
+        registry: {status: 200, wantsExchange: false}
     };
     const deleted = [];
     const routes = [];
     const lookups = [];
+    const registryRequests = [];
     const log = {info: [], error: [], failed: []};
     const shape = (type, version) => type === 'container'
-        ? {id: version.id, name: 'sha256:' + version.id, metadata: {container: {tags: [...version.tags]}}}
+        ? {id: version.id, name: digest(version.id), created_at: version.created_at ?? OLD, metadata: {container: {tags: [...version.tags]}}}
         : {id: version.id, name: version.name};
     const github = {
         async request(route, args) {
@@ -40,7 +51,7 @@ function fixture({ownerType = 'Organization', summary} = {}) {
             if (route.startsWith('GET ')) return {data: shape(args.package_type, version)};
             if (found.refuse) throw Object.assign(new Error(found.refuse), {status: 403});
             found.versions.splice(found.versions.indexOf(version), 1);
-            deleted.push(`${key} ${version.name ?? version.tags.join(',')}`);
+            deleted.push(`${key} ${version.name ?? (version.tags.join(',') || 'untagged ' + version.id)}`);
             return {};
         },
         async paginate(route, args) {
@@ -75,6 +86,25 @@ function fixture({ownerType = 'Organization', summary} = {}) {
             }
         }
     };
+    // The registry of the fixture: an image's manifest lists its parts.
+    async function registry(url, {headers}) {
+        registryRequests.push({url, authorization: headers.authorization});
+        if (url.startsWith('https://ghcr.io/token?')) {
+            const allowed = headers.authorization === 'Basic ' + basic('token:secret');
+            return {ok: allowed, status: allowed ? 200 : 401, json: async () => ({token: 'exchanged'})};
+        }
+        const prefix = 'https://ghcr.io/v2/example/service/manifests/';
+        assert.ok(url.startsWith(prefix), url);
+        const expected = world.registry.wantsExchange ? 'Bearer exchanged' : 'Bearer ' + basic('secret');
+        if (headers.authorization !== expected) return {ok: false, status: 401};
+        if (world.registry.status !== 200) return {ok: false, status: world.registry.status};
+        const id = Number(url.slice(prefix.length + 'sha256:'.length, prefix.length + 'sha256:'.length + 12));
+        const manifests = (world.parts[id] ?? []).map(part => ({
+            digest: digest(part),
+            mediaType: world.indexes.has(part) ? 'application/vnd.oci.image.index.v1+json' : 'application/vnd.oci.image.manifest.v1+json'
+        }));
+        return {ok: true, status: 200, json: async () => (world.parts[id] ? {manifests} : {layers: []})};
+    }
     const core = {
         info: message => log.info.push(message),
         error: message => log.error.push(message),
@@ -83,8 +113,9 @@ function fixture({ownerType = 'Organization', summary} = {}) {
     };
     const context = {repo: {owner: 'example', repo: 'service'}, payload: {repository}};
     const linked = versions => ({repository: {id: 30, full_name: 'example/service'}, versions});
-    const run = (options = {}, version = '0.0.5') => cleanupRelease({github, context, core}, version, options);
-    return {world, deleted, routes, lookups, log, linked, run};
+    const run = (options = {}, version = '0.0.5') =>
+        cleanupRelease({github, context, core}, version, {token: 'secret', fetch: registry, now: NOW, ...options});
+    return {world, deleted, routes, lookups, registryRequests, log, linked, run};
 }
 
 const names = entries => entries.map(each => each.name);
@@ -110,13 +141,14 @@ test('orders release versions by their numbers', () => {
 });
 
 test('a pull request version is not a release, so nothing is looked up or removed', async () => {
-    const {run, world, deleted, routes, linked} = fixture();
-    world.packages['container/service'] = linked([{id: 1, tags: ['0.0.5-PR006-01']}]);
+    const {run, world, deleted, routes, registryRequests, linked} = fixture();
+    world.packages['container/service'] = linked([{id: 1, tags: ['0.0.5-PR006-01']}, {id: 2, tags: []}]);
     world.tags.push('0.0.5-PR006-01');
     const report = await run({images: ['service']}, '0.0.5-PR006-02');
     assert.deepEqual(report, {removed: [], kept: [], failed: []});
     assert.deepEqual(deleted, []);
     assert.deepEqual(routes, []);
+    assert.deepEqual(registryRequests, []);
 });
 
 test('a missing version is the caller\'s mistake', async () => {
@@ -126,7 +158,7 @@ test('a missing version is the caller\'s mistake', async () => {
 });
 
 test('removes the images that the release replaces and keeps every other one', async () => {
-    const {run, world, deleted, lookups, log, linked} = fixture();
+    const {run, world, deleted, lookups, log, registryRequests, linked} = fixture();
     world.packages['container/service'] = linked([
         {id: 1, tags: ['0.0.5-PR006-01', '0.0.5-PR006-02']},
         {id: 2, tags: ['0.0.5']},
@@ -135,7 +167,6 @@ test('removes the images that the release replaces and keeps every other one', a
         {id: 5, tags: ['0.0.6-PR008-01']},
         {id: 6, tags: ['0.0.4-PR005-01']},
         {id: 7, tags: ['0.0.5-PR009-01']},
-        {id: 8, tags: []},
         {id: 9, tags: ['0.0.5-PR099-01']},
         {id: 10, tags: ['latest', 'stable']}
     ]);
@@ -154,7 +185,8 @@ test('removes the images that the release replaces and keeps every other one', a
     assert.deepEqual(log.failed, []);
     // A later release's candidate needs no lookup, and each pull request is looked up once.
     assert.deepEqual([...lookups].sort((a, b) => a - b), [5, 6, 7, 9, 99]);
-    assert.ok(log.info.includes('Untagged versions of service that were not examined: 1.'));
+    // A package without untagged versions needs nothing from the registry.
+    assert.deepEqual(registryRequests, []);
 });
 
 test('reads an image again before removing it, because removing a digest removes all of its tags', async () => {
@@ -168,6 +200,99 @@ test('reads an image again before removing it, because removing a digest removes
     assert.deepEqual(report.failed, []);
 });
 
+test('removes the untagged versions that no remaining image lists as a part', async () => {
+    const {run, world, deleted, registryRequests, linked} = fixture();
+    world.packages['container/service'] = linked([
+        {id: 1, tags: ['0.0.5']},
+        {id: 2, tags: ['0.0.5-PR006-01']},
+        {id: 3, tags: ['0.0.5-PR007-01']},
+        {id: 11, tags: []}, {id: 12, tags: []},
+        {id: 21, tags: [], created_at: YOUNG}, {id: 22, tags: []},
+        {id: 31, tags: []}, {id: 40, tags: []}, {id: 41, tags: []},
+        {id: 50, tags: []},
+        {id: 51, tags: [], created_at: YOUNG},
+        {id: 52, tags: [], created_at: 'not a date'}
+    ]);
+    // The release and the removed build share part 11. The open pull request's image holds an index of its own.
+    world.parts = {1: [11, 12], 2: [21, 22, 11], 3: [31, 40], 40: [41]};
+    world.indexes.add(40);
+    const report = await run({images: ['service'], tags: false});
+
+    assert.deepEqual(deleted, [
+        'container/service 0.0.5-PR006-01',
+        'container/service untagged 21', 'container/service untagged 22', 'container/service untagged 50'
+    ]);
+    assert.deepEqual(report.removed.map(each => `${each.kind} ${each.name}`), [
+        'image service:0.0.5-PR006-01',
+        `untagged image service@${short(21)}`, `untagged image service@${short(22)}`, `untagged image service@${short(50)}`
+    ]);
+    assert.deepEqual(report.kept.map(each => [each.name, each.reason]), [
+        ['service:0.0.5-PR007-01', 'pull request #7 is open'],
+        [`service@${short(51)}`, 'it is less than an hour old, and a tag may still be on its way'],
+        [`service@${short(52)}`, 'it is less than an hour old, and a tag may still be on its way']
+    ]);
+    assert.deepEqual(report.failed, []);
+    assert.deepEqual(world.packages['container/service'].versions.map(each => each.id), [1, 3, 11, 12, 31, 40, 41, 51, 52]);
+    assert.ok(registryRequests.every(each => each.authorization === 'Bearer ' + basic('secret')));
+    assert.ok(registryRequests.every(each => each.url.startsWith('https://ghcr.io/v2/example/service/manifests/sha256:')));
+});
+
+test('keeps the parts of an image that could not be removed', async () => {
+    const {run, world, deleted, linked} = fixture();
+    world.packages['container/service'] = {
+        ...linked([{id: 2, tags: ['0.0.5-PR006-01']}, {id: 21, tags: []}]), refuse: 'Package admin access is required'
+    };
+    world.parts = {2: [21]};
+    const report = await run({images: ['service'], tags: false});
+    assert.deepEqual(deleted, []);
+    assert.deepEqual(report.failed.map(each => `${each.kind} ${each.name}: ${each.reason}`),
+        ['image service:0.0.5-PR006-01: Package admin access is required (HTTP 403)']);
+    assert.deepEqual(report.removed, []);
+});
+
+test('leaves every untagged version when the registry cannot say what the images hold', async () => {
+    const down = fixture();
+    down.world.packages['container/service'] = down.linked([{id: 1, tags: ['0.0.5']}, {id: 2, tags: ['0.0.5-PR006-01']}, {id: 50, tags: []}]);
+    down.world.registry.status = 500;
+    const report = await down.run({images: ['service'], tags: false});
+    assert.deepEqual(down.deleted, ['container/service 0.0.5-PR006-01']);
+    assert.deepEqual(report.failed.map(each => `${each.kind} ${each.name}: ${each.reason}`),
+        [`untagged images of service: the registry did not return the manifest of service@${short(2)} (HTTP 500)`]);
+
+    const tokenless = fixture();
+    tokenless.world.packages['container/service'] = tokenless.linked([{id: 2, tags: ['0.0.5-PR006-01']}, {id: 50, tags: []}]);
+    const second = await tokenless.run({images: ['service'], tags: false, token: undefined});
+    assert.deepEqual(tokenless.deleted, ['container/service 0.0.5-PR006-01']);
+    assert.deepEqual(second.failed.map(each => each.reason),
+        ['no registry token was given, so the parts of the images that stay are unknown']);
+    assert.deepEqual(tokenless.registryRequests, []);
+});
+
+test('exchanges the token when the registry asks for it', async () => {
+    const {run, world, deleted, registryRequests, linked} = fixture();
+    world.packages['container/service'] = linked([{id: 1, tags: ['0.0.5']}, {id: 11, tags: []}, {id: 50, tags: []}]);
+    world.parts = {1: [11]};
+    world.registry.wantsExchange = true;
+    const report = await run({images: ['service'], tags: false});
+    assert.deepEqual(deleted, ['container/service untagged 50']);
+    assert.deepEqual(report.failed, []);
+    assert.deepEqual(registryRequests.map(each => each.url.replace(/sha256:.*/, 'digest')), [
+        'https://ghcr.io/v2/example/service/manifests/digest',
+        'https://ghcr.io/token?service=ghcr.io&scope=repository:example/service:pull',
+        'https://ghcr.io/v2/example/service/manifests/digest'
+    ]);
+    assert.equal(registryRequests[1].authorization, 'Basic ' + basic('token:secret'));
+});
+
+test('leaves an untagged version that gained a tag after the list was read', async () => {
+    const {run, world, deleted, linked} = fixture();
+    world.packages['container/service'] = linked([{id: 60, tags: ['latest']}]);
+    world.packages['container/service'].listed = [{id: 60, tags: []}, {id: 61, tags: []}];
+    const report = await run({images: ['service'], tags: false});
+    assert.deepEqual(deleted, []);
+    assert.deepEqual(report, {removed: [], kept: [], failed: []});
+});
+
 test('removes the package versions that the release replaces', async () => {
     const {run, world, deleted, linked} = fixture();
     world.packages['nuget/Library.Contracts'] = linked([
@@ -179,6 +304,16 @@ test('removes the package versions that the release replaces', async () => {
     assert.deepEqual(names(report.kept), ['Library.Contracts 0.0.5-PR007-01', 'Library.Contracts 0.0.6-PR008-01']);
     assert.deepEqual(world.packages['nuget/Library.Contracts'].versions.map(each => each.name),
         ['0.0.5', '0.0.4', '0.0.5-PR007-01', '0.0.6-PR008-01', '0.0.5-beta.1']);
+});
+
+test('cleans a package that is linked to no repository', async () => {
+    const {run, world, deleted, log} = fixture();
+    world.packages['container/service'] = {versions: [{id: 1, tags: ['0.0.5-PR006-01']}, {id: 2, tags: ['0.0.5']}]};
+    world.packages['nuget/Library'] = {versions: [{id: 1, name: '0.0.5-PR006-01'}, {id: 2, name: '0.0.5'}]};
+    const report = await run({images: ['service'], packages: ['Library'], tags: false});
+    assert.deepEqual(deleted, ['container/service 0.0.5-PR006-01', 'nuget/Library 0.0.5-PR006-01']);
+    assert.deepEqual(report.failed, []);
+    assert.deepEqual(log.failed, []);
 });
 
 test('removes a closed pull request\'s releases before its tags, and leaves the tags alone on request', async () => {
@@ -200,34 +335,35 @@ test('removes a closed pull request\'s releases before its tags, and leaves the 
 test('fails for a package that is absent, linked elsewhere or protected, and still cleans the others', async () => {
     const {run, world, deleted, log, linked} = fixture();
     world.packages['container/elsewhere'] = {repository: {id: 31, full_name: 'example/other'}, versions: [{id: 1, tags: ['0.0.5-PR006-01']}]};
-    world.packages['container/unlinked'] = {versions: [{id: 1, tags: ['0.0.5-PR006-01']}]};
     world.packages['container/protected'] = {...linked([{id: 1, tags: ['0.0.5-PR006-01']}]), refuse: 'Package admin access is required'};
     world.packages['nuget/Library'] = linked([{id: 1, name: '0.0.5-PR006-01'}]);
-    const report = await run({images: ['absent', 'elsewhere', 'unlinked', 'protected'], packages: ['Library'], tags: false});
+    const report = await run({images: ['absent', 'elsewhere', 'protected'], packages: ['Library'], tags: false});
 
     assert.deepEqual(deleted, ['nuget/Library 0.0.5-PR006-01']);
     assert.deepEqual(report.failed.map(each => `${each.kind} ${each.name}: ${each.reason}`), [
         'images of absent: the container package absent is absent, or this workflow may not read it',
         'images of elsewhere: the container package elsewhere is linked to example/other, not to example/service',
-        'images of unlinked: the container package unlinked is linked to no repository, not to example/service',
         'image protected:0.0.5-PR006-01: Package admin access is required (HTTP 403)'
     ]);
-    assert.equal(log.error.length, 4);
-    assert.deepEqual(log.failed, ['The cleanup after release 0.0.5 is not complete. Failures: 4.']);
+    assert.equal(log.error.length, 3);
+    assert.deepEqual(log.failed, ['The cleanup after release 0.0.5 is not complete. Failures: 3.']);
 });
 
 test('a dry run reports the same removals and removes nothing', async () => {
     const {run, world, deleted, log, linked} = fixture();
-    world.packages['container/service'] = linked([{id: 1, tags: ['0.0.5-PR006-01']}]);
+    world.packages['container/service'] = linked([{id: 1, tags: ['0.0.5-PR006-01']}, {id: 11, tags: []}, {id: 50, tags: []}]);
+    world.parts = {1: [11]};
     world.packages['nuget/Library'] = linked([{id: 1, name: '0.0.5-PR006-01'}]);
     world.releases.push({id: 1, tag_name: '0.0.5-PR006-01'});
     world.tags.push('0.0.5-PR006-01');
     const report = await run({images: ['service'], packages: ['Library'], dryRun: true});
     assert.deepEqual(deleted, []);
-    assert.deepEqual(report.removed.map(each => `${each.kind} ${each.name}`),
-        ['image service:0.0.5-PR006-01', 'package Library 0.0.5-PR006-01', 'release 0.0.5-PR006-01', 'tag 0.0.5-PR006-01']);
+    assert.deepEqual(report.removed.map(each => `${each.kind} ${each.name}`), [
+        'image service:0.0.5-PR006-01', `untagged image service@${short(11)}`, `untagged image service@${short(50)}`,
+        'package Library 0.0.5-PR006-01', 'release 0.0.5-PR006-01', 'tag 0.0.5-PR006-01'
+    ]);
     assert.ok(log.info.includes('Would remove package Library 0.0.5-PR006-01.'));
-    assert.ok(log.info.includes('Release 0.0.5: would remove 4, kept 0, failed 0.'));
+    assert.ok(log.info.includes('Release 0.0.5: would remove 6, kept 0, failed 0.'));
 });
 
 test('looks packages up under the user for a repository that a user owns', async () => {

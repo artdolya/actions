@@ -9,7 +9,7 @@ Reusable GitHub Actions for versioning, pull request tags, .NET builds, and Terr
 | [version/stamp](version/stamp/action.yaml) | Calculate a PR or release version and optionally tag a release commit on `master`. |
 | [tag-pr.yml](.github/workflows/tag-pr.yml) | Tag the current head of a pull request and return the tag to the caller. |
 | [cleanup-pr.yml](.github/workflows/cleanup-pr.yml) | Remove temporary Git tags and, optionally, linked GHCR image versions after a PR merges. |
-| [cleanup-release.yml](.github/workflows/cleanup-release.yml) | Remove the PR tags, prereleases, GHCR image versions, and NuGet package versions that a published release replaces. |
+| [cleanup-release.yml](.github/workflows/cleanup-release.yml) | Remove the PR tags, prereleases, GHCR image versions with their untagged parts, and NuGet package versions that a published release replaces. |
 | [terraform/setup](terraform/setup/action.yaml) | Install the Terraform CLI. The `terraform_version` input defaults to `1.17.2`. |
 
 The examples use `@master`. To test changes across branches, open the Actions PR first. Its **Tag this repository's PR** workflow runs the tests and tags the head commit. Use that exact tag after `@` in the consumer workflow. Each new Actions PR head gets its own tag, so the consumer can choose when to adopt it. Cleanup removes these temporary tags on merge. Update the consumer to the corresponding stable Actions tag when it becomes available.
@@ -114,9 +114,11 @@ jobs:
       packages: Example.Contracts Example.Client
 ```
 
-Pass container package names in `images` and NuGet package names in `packages`, separated by whitespace. Each package must be linked to the calling repository, and the repository needs the admin role on it. A package that is missing, linked elsewhere, or protected fails the job. Set `dry_run: true` to list what would be removed. Set `tags: false` to keep the tags and releases of closed PRs. When using a custom format, pass the same `version_format`, `pr_prefix`, `pr_number_width`, and `sequence_width` as for tagging. The job summary lists what was removed, what was kept, and why.
+Pass container package names in `images` and NuGet package names in `packages`, separated by whitespace. The calling repository needs the admin role on each package. GitHub checks that when a version is deleted. A package linked to another repository is refused, and a package without a link is cleaned. A package that is missing, linked elsewhere, or protected fails the job. Set `dry_run: true` to list what would be removed. Set `tags: false` to keep the tags and releases of closed PRs. When using a custom format, pass the same `version_format`, `pr_prefix`, `pr_number_width`, and `sequence_width` as for tagging. The job summary lists what was removed, what was kept, and why.
 
-GitHub can restore a deleted package version for 30 days. Untagged container versions stay in place.
+A build can push an image as a tagged index with untagged parts, such as the platform image and an attestation. The workflow reads each remaining tagged image from the registry and removes the untagged versions that none of them lists. An untagged version younger than one hour stays, unless it was a part of an image removed in the same run, so an image that is still being pushed is safe. An artifact attached to an image only by reference is not recognized as a part.
+
+GitHub can restore a deleted package version for 30 days.
 
 ## Stamp a version
 

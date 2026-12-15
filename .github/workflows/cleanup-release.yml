@@ -67,6 +67,8 @@ jobs:
           PACKAGES: ${{ inputs.packages }}
           TAGS: ${{ inputs.tags }}
           DRY_RUN: ${{ inputs.dry_run }}
+          # The registry is asked which parts the remaining images hold.
+          TOKEN: ${{ github.token }}
           VERSION_FORMAT: ${{ inputs.version_format }}
           PR_PREFIX: ${{ inputs.pr_prefix }}
           PR_NUMBER_WIDTH: ${{ inputs.pr_number_width }}
@@ -80,6 +82,7 @@ jobs:
               packages: names(process.env.PACKAGES),
               tags: process.env.TAGS === 'true',
               dryRun: process.env.DRY_RUN === 'true',
+              token: process.env.TOKEN,
               versionFormat: process.env.VERSION_FORMAT,
               prPrefix: process.env.PR_PREFIX,
               prNumberWidth: process.env.PR_NUMBER_WIDTH,
