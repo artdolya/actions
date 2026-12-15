@@ -7,6 +7,10 @@ on:
         description: GHCR package names published by the caller, one per line.
         type: string
         default: ''
+      releases:
+        description: Also delete the GitHub releases published from the merged PR's tags.
+        type: boolean
+        default: false
       version_format:
         description: Release version format used when tagging the PR.
         type: string
@@ -77,9 +81,23 @@ jobs:
     steps:
       - name: Delete the merged PR's temporary Git tags
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          RELEASES: ${{ inputs.releases }}
         with:
           script: |
             const pattern = new RegExp(process.env.PR_TAG_PATTERN)
+            if (process.env.RELEASES === 'true') {
+              // A release goes before its tag. A tag that loses its release first would leave the release without one.
+              const releases = await github.paginate('GET /repos/{owner}/{repo}/releases', {...context.repo, per_page: 100})
+              for (const release of releases.filter(release => pattern.test(release.tag_name))) {
+                try {
+                  await github.rest.repos.deleteRelease({...context.repo, release_id: release.id})
+                  core.info(`Deleted release ${release.tag_name}`)
+                } catch (error) {
+                  if (error.status !== 404) throw error
+                }
+              }
+            }
             const tags = await github.paginate('GET /repos/{owner}/{repo}/tags', {...context.repo, per_page: 100})
             const matching = tags.filter(tag => pattern.test(tag.name))
             core.info(`Found ${matching.length} Git tags for PR #${context.payload.pull_request.number}.`)

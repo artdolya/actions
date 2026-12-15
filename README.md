@@ -9,6 +9,7 @@ Reusable GitHub Actions for versioning, pull request tags, .NET builds, and Terr
 | [version/stamp](version/stamp/action.yaml) | Calculate a PR or release version and optionally tag a release commit on `master`. |
 | [tag-pr.yml](.github/workflows/tag-pr.yml) | Tag the current head of a pull request and return the tag to the caller. |
 | [cleanup-pr.yml](.github/workflows/cleanup-pr.yml) | Remove temporary Git tags and, optionally, linked GHCR image versions after a PR merges. |
+| [cleanup-release.yml](.github/workflows/cleanup-release.yml) | Remove the PR tags, prereleases, GHCR image versions, and NuGet package versions that a published release replaces. |
 | [terraform/setup](terraform/setup/action.yaml) | Install the Terraform CLI. The `terraform_version` input defaults to `1.17.2`. |
 
 The examples use `@master`. To test changes across branches, open the Actions PR first. Its **Tag this repository's PR** workflow runs the tests and tags the head commit. Use that exact tag after `@` in the consumer workflow. Each new Actions PR head gets its own tag, so the consumer can choose when to adopt it. Cleanup removes these temporary tags on merge. Update the consumer to the corresponding stable Actions tag when it becomes available.
@@ -67,7 +68,7 @@ The calling project controls GitHub Releases and package publishing. A release j
 
 ## Clean up a merged PR
 
-The cleanup workflow deletes tags matching the merged PR, such as `0.0.41-PR003-04`. When using a custom format, pass the same `version_format`, `pr_prefix`, `pr_number_width`, and `sequence_width` to cleanup. Projects that keep GitHub prereleases available after merge should retain their release tags.
+The cleanup workflow deletes tags matching the merged PR, such as `0.0.41-PR003-04`. When using a custom format, pass the same `version_format`, `pr_prefix`, `pr_number_width`, and `sequence_width` to cleanup. Projects that keep GitHub prereleases available after merge should retain their release tags. Set `releases: true` to delete the GitHub releases published from the merged PR's tags together with the tags.
 
 ```yaml
 name: Clean up PR
@@ -84,7 +85,38 @@ jobs:
       contents: write
 ```
 
-For GHCR cleanup, pass organization-owned container package names in the multiline `images` input and grant `packages: write` on the job. The repository must have package admin access. Cleanup verifies the link to the caller and removes a digest only when every tag on it belongs to the merged PR.
+For GHCR cleanup, pass organization-owned container package names in the multiline `images` input and grant `packages: write` on the job. The repository must have package admin access. Cleanup verifies the link to the caller and removes a digest only when every tag on it belongs to the merged PR. A deployment may still run that image after the merge, so prefer the cleanup after a release for images.
+
+## Clean up after a release
+
+A PR's tags, prereleases, images, and package versions are candidates for one release. They stay in use after the merge: a deployment still runs the PR image, and other projects still restore the PR package. Call this workflow as the last job of the workflow that publishes or deploys a release, so that it runs only after that job succeeded. It removes a PR artifact when all of the following hold.
+
+- The PR is closed.
+- The published release is the version that the PR's builds were candidates for, or a later one.
+- The release contains the PR's merge commit. A PR closed without a merge needs no such commit.
+
+Everything else stays, including whatever an open PR built. A container digest is removed only when each of its tags meets these conditions. For a tag that is not a release version, such as a PR prerelease, the workflow removes nothing, so the caller needs no condition of its own.
+
+```yaml
+jobs:
+  publish:
+    # Build and publish the release.
+
+  cleanup:
+    needs: publish
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: read
+    uses: artdolya/actions/.github/workflows/cleanup-release.yml@master
+    with:
+      images: example-service
+      packages: Example.Contracts Example.Client
+```
+
+Pass container package names in `images` and NuGet package names in `packages`, separated by whitespace. Each package must be linked to the calling repository, and the repository needs the admin role on it. A package that is missing, linked elsewhere, or protected fails the job. Set `dry_run: true` to list what would be removed. Set `tags: false` to keep the tags and releases of closed PRs. When using a custom format, pass the same `version_format`, `pr_prefix`, `pr_number_width`, and `sequence_width` as for tagging. The job summary lists what was removed, what was kept, and why.
+
+GitHub can restore a deleted package version for 30 days. Untagged container versions stay in place.
 
 ## Stamp a version
 
