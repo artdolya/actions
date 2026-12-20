@@ -2,6 +2,10 @@ name: Audit released PR artifacts
 
 on:
   workflow_call:
+    secrets:
+      package_reader:
+        description: Optional token for reading package ownership and versions during this audit only.
+        required: false
     outputs:
       fingerprint:
         description: Fingerprint of the reviewed artifact inventory.
@@ -87,6 +91,7 @@ jobs:
         env:
           DRY_RUN: 'true'
           REQUIRE_ARTIFACT: ${{ inputs.require_artifact }}
+          PACKAGE_READER: ${{ secrets.package_reader }}
         with:
           result-encoding: string
           script: |

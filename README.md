@@ -107,6 +107,15 @@ Add this job after the last successful publication or deployment check. The reus
 
 Supply whitespace-separated NuGet names in `packages` or GHCR names in `images`. Passing a published image reference such as `ghcr.io/example/app@sha256:…` also checks the stable tag against that digest. Empty output fails the audit. For a tags-only repository, set `require_artifact: false`. Use `tags: false` to skip Git tags and GitHub releases.
 
+If the workflow token cannot see the package's repository link, pass a credential with access to the package and its repository as the optional `package_reader` secret. Pin the workflow to a reviewed commit before passing a secret. Only package metadata and version reads use this credential. Repository queries keep using the workflow token. The cleanup job never receives the reader.
+
+```yaml
+    secrets:
+      package_reader: ${{ secrets.PACKAGE_READER }}
+```
+
+To audit an existing publication, call the audit workflow from a `workflow_dispatch` job on the default branch. Pass the published stable tag as `version` and the exact published package names or image digests. Keep this job separate from publishing and deployment.
+
 The audit checks the release against the default branch and looks for a stable replacement in each package. A candidate must belong to a closed PR targeting this version or earlier. The release must contain the merge commit of a merged PR. Every alias of a container digest must qualify. Untagged versions stay in the registry. The summary lists each candidate and each reason to keep an artifact.
 
 ## Apply a reviewed cleanup
