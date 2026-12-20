@@ -8,13 +8,12 @@ Reusable GitHub Actions for versioning, pull request tags, .NET builds, and Terr
 | [dotnet](dotnet/README.md) | Build a .NET project, run tests, and pack or publish on release. |
 | [version/stamp](version/stamp/action.yaml) | Calculate a PR or release version and optionally tag a release commit on `master`. |
 | [tag-pr.yml](.github/workflows/tag-pr.yml) | Tag the current head of a pull request and return the tag to the caller. |
-| [cleanup-pr.yml](.github/workflows/cleanup-pr.yml) | Remove temporary Git tags and, optionally, linked GHCR image versions after a PR merges. |
-| [cleanup-release.yml](.github/workflows/cleanup-release.yml) | Remove the PR tags, prereleases, GHCR image versions with their untagged parts, and NuGet package versions that a published release replaces. |
+| [cleanup-pr.yml](.github/workflows/cleanup-pr.yml) | Remove temporary Git tags and optionally their prereleases after a PR merges. |
+| [audit-release.yml](.github/workflows/audit-release.yml) | Report superseded PR artifacts using read-only access after a stable publication or deployment. |
+| [cleanup-release.yml](.github/workflows/cleanup-release.yml) | Plan cleanup and optionally apply it after checking the inventory again. |
 | [terraform/setup](terraform/setup/action.yaml) | Install the Terraform CLI. The `terraform_version` input defaults to `1.17.2`. |
 
-The examples use `@master`. To test changes across branches, open the Actions PR first. Its **Tag this repository's PR** workflow runs the tests and tags the head commit. Use that exact tag after `@` in the consumer workflow. Each new Actions PR head gets its own tag, so the consumer can choose when to adopt it. The master workflow removes these temporary tags when it tags the merge as a release. Update the consumer to the corresponding stable Actions tag when it becomes available.
-
-GitHub blocks the `pull_request_target` event in public repositories by default, so a workflow that starts on it never runs there. A public repository starts its PR tagging on `pull_request`, which covers PRs from its own branches, and removes PR tags after a release instead of at merge. This repository does both, in `pr.yml` and `bump.yml`.
+The examples use `@master` for readability. Pin callers to the full commit SHA of a tested release. To test changes across branches, open the Actions PR first. Its **Tag this repository's PR** workflow runs the tests and tags the head commit. Use that exact tag after `@` in the consumer workflow. Each new Actions PR head gets its own tag. After the merge, this repository's [master workflow](.github/workflows/bump.yml) stamps the release and removes superseded PR tags.
 
 ## Tag pull requests
 
@@ -40,7 +39,7 @@ The caller can configure how PR tags are formed. Both `tag-pr.yml` and `version/
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `version_format` | `major.minor.patch` | Discover stable tags with this many numeric components. Use `major.minor` for tags such as `1.0`. |
-| `pr_base` | `current` | `current` uses the stable version on the PR's base branch. `next` increments the final component before adding the PR suffix. |
+| `pr_base` | `current` | `current` uses the stable version on the PR's base branch. `next` increments the final component before adding the PR suffix. For a repository without a stable tag, see [First version](#first-version). |
 | `pr_prefix` | `PR` | Literal text immediately before the PR number. It must be valid inside a Git tag. |
 | `pr_number_width` | `3` | Minimum digits in the PR number, from 0 to 255. Use 0 for no padding. |
 | `sequence_width` | `2` | Minimum digits in the PR sequence, from 0 to 255. Use 0 for no padding. |
@@ -70,7 +69,7 @@ The calling project controls GitHub Releases and package publishing. A release j
 
 ## Clean up a merged PR
 
-The cleanup workflow deletes tags matching the merged PR, such as `0.0.41-PR003-04`. When using a custom format, pass the same `version_format`, `pr_prefix`, `pr_number_width`, and `sequence_width` to cleanup. Projects that keep GitHub prereleases available after merge should retain their release tags. Set `releases: true` to delete the GitHub releases published from the merged PR's tags together with the tags.
+The cleanup workflow deletes tags matching the merged PR, such as `0.0.41-PR003-04`. It keeps any tag backing a retained release. Set `releases: true` to remove matching drafts and prereleases before their tags. When using a custom format, pass the same `version_format`, `pr_prefix`, `pr_number_width`, and `sequence_width` to cleanup.
 
 ```yaml
 name: Clean up PR
@@ -87,42 +86,34 @@ jobs:
       contents: write
 ```
 
-For GHCR cleanup, pass organization-owned container package names in the multiline `images` input and grant `packages: write` on the job. The repository must have package admin access. Cleanup verifies the link to the caller and removes a digest only when every tag on it belongs to the merged PR. A deployment may still run that image after the merge, so prefer the cleanup after a release for images.
+Keep registry versions until a stable release replaces them. A deployment might still run a PR image or restore a PR package. Remove the deprecated `images` input from merge jobs before upgrading.
 
-## Clean up after a release
+## Audit a stable release
 
-A PR's tags, prereleases, images, and package versions are candidates for one release. They stay in use after the merge: a deployment still runs the PR image, and other projects still restore the PR package. Call this workflow as the last job of the workflow that publishes or deploys a release, so that it runs only after that job succeeded. It removes a PR artifact when all of the following hold.
-
-- The PR is closed.
-- The published release is the version that the PR's builds were candidates for, or a later one.
-- The release contains the PR's merge commit. A PR closed without a merge needs no such commit.
-
-Everything else stays, including whatever an open PR built. A container digest is removed only when each of its tags meets these conditions. For a tag that is not a release version, such as a PR prerelease, the workflow removes nothing, so the caller needs no condition of its own.
+Add this job after the last successful publication or deployment check. The reusable audit has read-only permissions throughout, including when called from another reusable workflow.
 
 ```yaml
-jobs:
-  publish:
-    # Build and publish the release.
-
-  cleanup:
+  audit:
     needs: publish
+    if: github.event_name == 'release' && github.event.action == 'published' && !github.event.release.prerelease && !github.event.release.draft
     permissions:
-      contents: write
-      packages: write
+      contents: read
+      packages: read
       pull-requests: read
-    uses: artdolya/actions/.github/workflows/cleanup-release.yml@master
+    uses: artdolya/actions/.github/workflows/audit-release.yml@master
     with:
-      images: example-service
-      packages: Example.Contracts Example.Client
+      packages: ${{ needs.publish.outputs.packages }}
 ```
 
-Pass container package names in `images` and NuGet package names in `packages`, separated by whitespace. The calling repository needs the admin role on each package. GitHub checks that when a version is deleted. A package linked to another repository is refused, and a package without a link is cleaned. A package that is missing, linked elsewhere, or protected fails the job. Set `dry_run: true` to list what would be removed. Set `tags: false` to keep the tags and releases of closed PRs. When using a custom format, pass the same `version_format`, `pr_prefix`, `pr_number_width`, and `sequence_width` as for tagging. The job summary lists what was removed, what was kept, and why.
+Supply whitespace-separated NuGet names in `packages` or GHCR names in `images`. Passing a published image reference such as `ghcr.io/example/app@sha256:…` also checks the stable tag against that digest. Empty output fails the audit. For a tags-only repository, set `require_artifact: false`. Use `tags: false` to skip Git tags and GitHub releases.
 
-A build can push an image as a tagged index with untagged parts, such as the platform image and an attestation. The workflow reads each remaining tagged image from the registry and removes the untagged versions that none of them lists. An untagged version younger than one hour stays, unless it was a part of an image removed in the same run, so an image that is still being pushed is safe. An artifact attached to an image only by reference is not recognized as a part.
+The audit checks the release against the default branch and looks for a stable replacement in each package. A candidate must belong to a closed PR targeting this version or earlier. The release must contain the merge commit of a merged PR. Every alias of a container digest must qualify. Untagged versions stay in the registry. The summary lists each candidate and each reason to keep an artifact.
 
-GitHub can restore a deleted package version for 30 days.
+## Apply a reviewed cleanup
 
-A repository without images or packages passes neither input. The workflow then removes only the tags and releases of closed PRs. This repository's `bump.yml` calls it that way after it tags a release, with `version` set to the new tag.
+Use `cleanup-release.yml` only in a separately authorized job with `contents: write`, `packages: write` and `pull-requests: read`. It runs the same read-only audit first. Its default `dry_run: true` stops there. To apply, set `dry_run: false` and supply the PR versions and image digests still referenced by branches and deployments in `protected_versions`, separated by whitespace. Use `none` only after verifying an empty inventory. A changed plan blocks deletion.
+
+The caller needs admin access to each affected package. A missing repository link blocks cleanup unless the verified package name appears in `allow_unlinked`. A link to another repository always blocks cleanup.
 
 ## Stamp a version
 
@@ -136,7 +127,21 @@ With a full checkout, `version/stamp` discovers the highest numeric release tag 
   uses: artdolya/actions/version/stamp@master
 ```
 
-A push or manual run on `master` increments the final component of `version_format`. Use the same `version_format` for your PR and stable release workflows. For this repository, the next stable tag after `1.0` is `1.1`. When there is no matching release history, the three-component format starts from `0.0.1` and the two-component format starts from `0.0`. Use `push_tag: 'true'` after validation and grant `contents: write` to tag the commit. Serialize release tag writers in each repository so concurrent merges receive distinct versions. [This repository's tagging workflow](.github/workflows/bump.yml)
+A push or manual run on `master` increments the final component of `version_format`. Use the same `version_format` for your PR and stable release workflows. For this repository, the next stable tag after `1.0` is `1.1`. Use `push_tag: 'true'` after validation and grant `contents: write` to tag the commit. Serialize release tag writers in each repository so concurrent merges receive distinct versions. [This repository's tagging workflow](.github/workflows/bump.yml)
+
+### First version
+
+A repository without a release tag in the configured `version_format` has nothing to increment. Its first release on `master` gets the first version, and a PR with `pr_base: next` previews that release.
+
+| Without a release tag | `major.minor.patch` | `major.minor` |
+| --- | --- | --- |
+| First release on `master` | `0.0.1` | `0.1` |
+| First tagged head of PR 3, `pr_base: next` | `0.0.1-PR003-01` | `0.1-PR003-01` |
+| First tagged head of PR 3, `pr_base: current` | `0.0.1-PR003-01` | `0.0-PR003-01` |
+
+Once the first release exists, every version counts from the latest release tag. After `0.0.1`, the next release and the PRs on `next` use `0.0.2`.
+
+Only release tags set the version. PR tags count the builds of their own PR. Versions `1.1` and `1.2` of these actions started the three-component format at `0.0.2`. With `pr_base: next`, a PR that they tagged `0.0.2-PR003-02` gets `0.0.1-PR003-03` as its next tag, and the first release is `0.0.1`. To continue from `0.0.2` instead, publish the first release before upgrading.
 
 ## Install Terraform
 

@@ -20,9 +20,17 @@ on:
         type: boolean
         default: true
       dry_run:
-        description: Report what would be removed without removing it.
+        description: Only report the plan. Set false to apply a matching plan after the checks pass.
         type: boolean
-        default: false
+        default: true
+      protected_versions:
+        description: Versions or image digests in use on branches or deployments, separated by whitespace. Use none for a verified empty inventory.
+        type: string
+        default: ''
+      allow_unlinked:
+        description: Exact names of packages confirmed to belong to this repository despite a missing repository link.
+        type: string
+        default: ''
       version_format:
         description: Release version format used when tagging the PR.
         type: string
@@ -42,49 +50,58 @@ on:
 
 permissions: {}
 
+env:
+  VERSION: ${{ inputs.version || github.event.release.tag_name }}
+  PACKAGES: ${{ inputs.packages }}
+  ALLOW_UNLINKED: ${{ inputs.allow_unlinked }}
+  TAGS: ${{ inputs.tags }}
+  IMAGES: ${{ inputs.images }}
+  PROTECTED_VERSIONS: ${{ inputs.protected_versions }}
+  VERSION_FORMAT: ${{ inputs.version_format }}
+  PR_PREFIX: ${{ inputs.pr_prefix }}
+  PR_NUMBER_WIDTH: ${{ inputs.pr_number_width }}
+  SEQUENCE_WIDTH: ${{ inputs.sequence_width }}
+
 jobs:
-  cleanup:
-    name: Remove released PR artifacts
+  plan:
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+    uses: ./.github/workflows/audit-release.yml
+    with:
+      version: ${{ inputs.version }}
+      images: ${{ inputs.images }}
+      packages: ${{ inputs.packages }}
+      tags: ${{ inputs.tags }}
+      require_artifact: false
+      protected_versions: ${{ inputs.protected_versions }}
+      allow_unlinked: ${{ inputs.allow_unlinked }}
+      version_format: ${{ inputs.version_format }}
+      pr_prefix: ${{ inputs.pr_prefix }}
+      pr_number_width: ${{ inputs.pr_number_width }}
+      sequence_width: ${{ inputs.sequence_width }}
+
+  apply:
+    name: Remove reviewed PR artifacts
+    needs: plan
+    if: inputs.dry_run == false && needs.plan.outputs.fingerprint != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
       packages: write
       pull-requests: read
     steps:
-      - name: Fetch the shared actions at this workflow's revision
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
-          path: .shared-actions
           persist-credentials: false
-
-      - name: Remove what the release replaces
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
-          VERSION: ${{ inputs.version || github.event.release.tag_name }}
-          IMAGES: ${{ inputs.images }}
-          PACKAGES: ${{ inputs.packages }}
-          TAGS: ${{ inputs.tags }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          # The registry is asked which parts the remaining images hold.
-          TOKEN: ${{ github.token }}
-          VERSION_FORMAT: ${{ inputs.version_format }}
-          PR_PREFIX: ${{ inputs.pr_prefix }}
-          PR_NUMBER_WIDTH: ${{ inputs.pr_number_width }}
-          SEQUENCE_WIDTH: ${{ inputs.sequence_width }}
+          DRY_RUN: 'false'
+          EXPECTED_PLAN: ${{ needs.plan.outputs.fingerprint }}
         with:
           script: |
-            const cleanupRelease = require('./.shared-actions/.github/scripts/cleanup-release.js')
-            const names = value => value.split(/\s+/).filter(Boolean)
-            await cleanupRelease({github, context, core}, process.env.VERSION, {
-              images: names(process.env.IMAGES),
-              packages: names(process.env.PACKAGES),
-              tags: process.env.TAGS === 'true',
-              dryRun: process.env.DRY_RUN === 'true',
-              token: process.env.TOKEN,
-              versionFormat: process.env.VERSION_FORMAT,
-              prPrefix: process.env.PR_PREFIX,
-              prNumberWidth: process.env.PR_NUMBER_WIDTH,
-              sequenceWidth: process.env.SEQUENCE_WIDTH
-            })
+            const {workflow} = require('./.github/scripts/cleanup-release.js')
+            return workflow({github, context, core}, process.env)

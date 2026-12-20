@@ -45,3 +45,4 @@ jobs:
     with:
       version: ${{ needs.tag.outputs.version }}
       version_format: major.minor
+      dry_run: false

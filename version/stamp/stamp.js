@@ -17,6 +17,10 @@ function serviceVersion() {
     const versionFormat = process.env.INPUT_VERSION_FORMAT ?? 'major.minor.patch';
     const pattern = releasePattern(versionFormat);
     const initial = versionFormat === 'major.minor' ? '0.0' : '0.0.1';
+    // Without a release tag there is nothing to bump: the next release is the first one. The initial
+    // version only stands in as the base of a PR on the current version.
+    const first = versionFormat === 'major.minor' ? '0.1' : '0.0.1';
+    const nextRelease = release => release ? nextVersion(release) : first;
     const pushTag = (process.env.INPUT_PUSH_TAG || 'false').toLowerCase();
     const event = process.env.GITHUB_EVENT_NAME;
     const isPullRequest = ['pull_request', 'pull_request_target', 'workflow_run'].includes(event);
@@ -45,7 +49,7 @@ function serviceVersion() {
     }
 
     if (isPullRequest) {
-        const base = explicitBase || latestRelease(pattern, '--merged', 'HEAD') || initial;
+        const release = explicitBase || latestRelease(pattern, '--merged', 'HEAD');
         const prBase = process.env.INPUT_PR_BASE ?? 'current';
         if (prBase !== 'current' && prBase !== 'next') {
             throw new Error('pr_base must be current or next.');
@@ -58,10 +62,10 @@ function serviceVersion() {
             sequenceWidth: process.env.INPUT_SEQUENCE_WIDTH
         };
         const sequence = process.env.INPUT_SEQUENCE || nextPullRequestSequence(listTags(), prNumber, options);
-        return formatPullRequestTag(prBase === 'next' ? nextVersion(base) : base, prNumber, sequence, options);
+        const base = prBase === 'next' ? nextRelease(release) : release || initial;
+        return formatPullRequestTag(base, prNumber, sequence, options);
     }
-    const base = explicitBase || latestRelease(pattern) || initial;
-    const version = nextVersion(base);
+    const version = nextRelease(explicitBase || latestRelease(pattern));
     if (publish) {
         execFileSync('git', ['push', 'origin', `${sha}:refs/tags/${version}`], { stdio: 'inherit' });
     }

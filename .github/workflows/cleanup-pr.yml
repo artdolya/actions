@@ -4,13 +4,21 @@ on:
   workflow_call:
     inputs:
       images:
-        description: GHCR package names published by the caller, one per line.
+        description: Deprecated. Supply images to cleanup-release.yml after deployment.
         type: string
         default: ''
       releases:
         description: Also delete the GitHub releases published from the merged PR's tags.
         type: boolean
         default: false
+      dry_run:
+        description: Only report matching tags and prereleases.
+        type: boolean
+        default: false
+      protected_versions:
+        description: PR version labels still in use, separated by whitespace.
+        type: string
+        default: ''
       version_format:
         description: Release version format used when tagging the PR.
         type: string
@@ -31,160 +39,40 @@ on:
 permissions: {}
 
 jobs:
-  format:
-    name: Match this PR's tags
+  cleanup:
+    name: Clean up merged PR tags and prereleases
     if: >-
       github.event_name == 'pull_request_target' && github.event.action == 'closed' &&
       github.event.pull_request.merged == true &&
       github.event.pull_request.base.ref == github.event.repository.default_branch
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-    outputs:
-      pattern: ${{ steps.format.outputs.result }}
+      contents: write
+    concurrency:
+      group: pr-tags-${{ github.event.pull_request.number }}
+      queue: max
+    env:
+      MERGE: 'true'
+      RELEASES: ${{ inputs.releases }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      IMAGES: ${{ inputs.images }}
+      PROTECTED_VERSIONS: ${{ inputs.protected_versions }}
+      VERSION_FORMAT: ${{ inputs.version_format }}
+      PR_PREFIX: ${{ inputs.pr_prefix }}
+      PR_NUMBER_WIDTH: ${{ inputs.pr_number_width }}
+      SEQUENCE_WIDTH: ${{ inputs.sequence_width }}
     steps:
       - uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
-      - id: format
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          VERSION_FORMAT: ${{ inputs.version_format }}
-          PR_PREFIX: ${{ inputs.pr_prefix }}
-          PR_NUMBER_WIDTH: ${{ inputs.pr_number_width }}
-          SEQUENCE_WIDTH: ${{ inputs.sequence_width }}
-        with:
-          result-encoding: string
-          script: |
-            const {pullRequestTagPattern} = require('./version/stamp/tag-format')
-            return pullRequestTagPattern(context.payload.pull_request.number, {
-              versionFormat: process.env.VERSION_FORMAT,
-              prPrefix: process.env.PR_PREFIX,
-              prNumberWidth: process.env.PR_NUMBER_WIDTH,
-              sequenceWidth: process.env.SEQUENCE_WIDTH
-            }).source
-
-  tags:
-    name: Cleanup tags
-    needs: format
-    if: needs.format.outputs.pattern != ''
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      PR_TAG_PATTERN: ${{ needs.format.outputs.pattern }}
-    concurrency:
-      group: pr-tags-${{ github.event.pull_request.number }}
-      queue: max
-    steps:
-      - name: Delete the merged PR's temporary Git tags
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          RELEASES: ${{ inputs.releases }}
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
-            const pattern = new RegExp(process.env.PR_TAG_PATTERN)
-            if (process.env.RELEASES === 'true') {
-              // A release goes before its tag. A tag that loses its release first would leave the release without one.
-              const releases = await github.paginate('GET /repos/{owner}/{repo}/releases', {...context.repo, per_page: 100})
-              for (const release of releases.filter(release => pattern.test(release.tag_name))) {
-                try {
-                  await github.rest.repos.deleteRelease({...context.repo, release_id: release.id})
-                  core.info(`Deleted release ${release.tag_name}`)
-                } catch (error) {
-                  if (error.status !== 404) throw error
-                }
-              }
-            }
-            const tags = await github.paginate('GET /repos/{owner}/{repo}/tags', {...context.repo, per_page: 100})
-            const matching = tags.filter(tag => pattern.test(tag.name))
-            core.info(`Found ${matching.length} Git tags for PR #${context.payload.pull_request.number}.`)
-            for (const {name} of matching) {
-              try {
-                await github.rest.git.deleteRef({...context.repo, ref: `tags/${name}`})
-                core.info(`Deleted Git tag ${name}`)
-              } catch (error) {
-                if (error.status !== 404) throw error
-              }
-            }
-
-  images:
-    name: Cleanup Docker images
-    needs: format
-    if: inputs.images && needs.format.outputs.pattern != ''
-    runs-on: ubuntu-latest
-    permissions:
-      packages: write
-    env:
-      PR_TAG_PATTERN: ${{ needs.format.outputs.pattern }}
-    steps:
-      - name: Find PR images
-        id: find
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          IMAGES: ${{ inputs.images }}
-        with:
-          script: |
-            const pattern = new RegExp(process.env.PR_TAG_PATTERN)
-            const names = new Set(process.env.IMAGES.split(/\s+/).filter(Boolean))
-            const path = '/orgs/{org}/packages/container/{package_name}'
-            const candidates = []
-            for (const name of names) {
-              const pkg = {org: context.repo.owner, package_name: name}
-              try {
-                const {data} = await github.request(`GET ${path}`, pkg)
-                if (data.repository?.id !== context.payload.repository.id) {
-                  core.warning(`Skipping ${name}: package is not linked to ${context.payload.repository.full_name}.`)
-                  continue
-                }
-                const versions = await github.paginate(`GET ${path}/versions`, {...pkg, per_page: 100})
-                const ids = versions.filter(version => {
-                  const tags = version.metadata?.container?.tags ?? []
-                  return tags.length > 0 && tags.every(tag => pattern.test(tag))
-                }).map(version => version.id)
-                if (ids.length) candidates.push({name, ids})
-              } catch (error) {
-                if (error.status !== 404) throw error
-                core.warning(`Skipping ${name}: package is absent or inaccessible to this repository.`)
-              }
-            }
-            return candidates
-
-      - name: Delete matching PR images
-        if: steps.find.outputs.result != '[]'
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        env:
-          CANDIDATES: ${{ steps.find.outputs.result }}
-        with:
-          script: |
-            const pattern = new RegExp(process.env.PR_TAG_PATTERN)
-            const path = '/orgs/{org}/packages/container/{package_name}'
-            for (const {name, ids} of JSON.parse(process.env.CANDIDATES)) {
-              const pkg = {org: context.repo.owner, package_name: name}
-              try {
-                const {data: image} = await github.request(`GET ${path}`, pkg)
-                if (image.repository?.id !== context.payload.repository.id) continue
-                for (const id of ids) {
-                  const args = {...pkg, package_version_id: id}
-                  const versionPath = path + '/versions/{package_version_id}'
-                  try {
-                    // Deletion removes every alias on this digest. Recheck immediately before deleting.
-                    const {data} = await github.request(`GET ${versionPath}`, args)
-                    const tags = data.metadata?.container?.tags ?? []
-                    if (!tags.length || !tags.every(tag => pattern.test(tag))) continue
-                    await github.request(`DELETE ${versionPath}`, args)
-                    core.info(`Deleted ${name}@${data.name} (${tags.join(', ')})`)
-                  } catch (error) {
-                    if (error.status !== 404) throw error
-                  }
-                }
-              } catch (error) {
-                if (error.status === 404) continue
-                core.setFailed(`Could not clean up ${name}: ${error.message}`)
-                if (error.status === 400) {
-                  core.info('If GHCR refused to delete the last tagged image, rerun after publishing a stable image.')
-                }
-              }
+            const {workflow} = require('./.github/scripts/cleanup-release.js')
+            const api = {github, context, core}
+            const plan = await workflow(api, {...process.env, DRY_RUN: 'true'})
+            if (plan && process.env.DRY_RUN === 'false') {
+              await workflow(api, {...process.env, EXPECTED_PLAN: plan})
             }
