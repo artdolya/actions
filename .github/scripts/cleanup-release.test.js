@@ -191,6 +191,62 @@ test('workflow defaults to a read-only plan and reports each proposed change wit
     assert.deepEqual(w.lookups, [6, 7]);
 });
 
+test('a dispatched audit uses the optional reader only for package metadata and version lists', async () => {
+    const w = fixture();
+    Object.assign(w.api.context, {eventName: 'workflow_dispatch', ref: 'refs/heads/main', sha: held});
+    const calls = [];
+    w.api.github.constructor = class Reader {
+        constructor(options) {
+            assert.deepEqual(options, {auth: 'test-reader', baseUrl: 'https://api.example.test'});
+        }
+        async request(route, args) {
+            assert.equal(route, 'GET /orgs/{owner}/packages/{package_type}/{package_name}');
+            calls.push(args.package_name);
+            return {data: {repository: {id: 30}}};
+        }
+        async paginate(route, args) {
+            assert.equal(route, 'GET /orgs/{owner}/packages/{package_type}/{package_name}/versions');
+            assert.equal(args.per_page, 100);
+            return args.package_type === 'nuget' ? [{name: '0.0.5'}, {id: 2, name: candidate}] : [image(3, '0.0.5')];
+        }
+    };
+    w.tags.push(tag(open));
+    const env = {DRY_RUN: 'true', PACKAGE_READER: 'test-reader', GITHUB_API_URL: 'https://api.example.test',
+        REQUIRE_ARTIFACT: 'true', VERSION: '0.0.5', PACKAGES: 'Library', IMAGES: 'app'};
+    await assert.rejects(cleanupRelease.workflow(w.api, {...env, VERSION: candidate}), /stable version/);
+    assert.match(await cleanupRelease.workflow(w.api, env), /^[0-9a-f]{64}$/);
+    assert.deepEqual(calls, ['app', 'Library']);
+    assert.deepEqual(w.lookups, [6, 7]);
+    assert.deepEqual(w.routes, []);
+    assert.deepEqual(w.deleted, []);
+    assert.equal(w.api.packageReader, undefined);
+});
+
+test('an unavailable or mismatched reader fails the audit without falling back to repository access', async () => {
+    for (const response of [null, {id: 99}, undefined]) {
+        const w = fixture();
+        w.packages['nuget/Library'] = pkg({name: '0.0.5'});
+        w.api.packageReader = {async request() {
+            if (response === null) throw missing(403);
+            return {data: {repository: response}};
+        }};
+        const result = await w.run({packages: ['Library']});
+        assert.match(result.failed[0].reason, /403|linked to another repository|missing repository link/);
+        assert.equal(result.fingerprint, undefined);
+        assert.deepEqual(w.routes, []);
+    }
+});
+
+test('cleanup always uses its own credential for ownership, inventory and deletion', async () => {
+    const w = fixture();
+    w.packages['nuget/Library'] = pkg({id: 1, name: '0.0.5'}, {id: 2, name: candidate});
+    const options = {packages: ['Library']};
+    const {fingerprint} = await w.run(options);
+    w.api.packageReader = {request: assert.fail, paginate: assert.fail};
+    await w.run({...options, dryRun: false, expectedPlan: fingerprint, protectedVersions: ['none']});
+    assert.deepEqual(w.deleted, ['nuget/Library 2']);
+});
+
 test('read-only reusable audit requires actual publisher output and checks the exact image digest', async () => {
     const w = fixture();
     w.packages['container/app'] = pkg(image(1, '0.0.5'), image(2, candidate));

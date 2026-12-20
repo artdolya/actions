@@ -133,6 +133,7 @@ async function cleanupRelease(api, version, options = {}) {
     }
 
     async function inspectPackage(type, name) {
+        const reader = dryRun && api.packageReader ? api.packageReader : github;
         const image = type === 'container';
         const kind = image ? 'image' : 'package';
         const scope = repository.owner.type === 'Organization' ? 'orgs' : 'users';
@@ -140,13 +141,13 @@ async function cleanupRelease(api, version, options = {}) {
         const versionPath = `${path}/versions/{package_version_id}`;
         const args = {owner: repo.owner, package_type: type, package_name: name};
         async function verifyOwner() {
-            const {data} = await github.request(`GET ${path}`, args);
+            const {data} = await reader.request(`GET ${path}`, args);
             if (data.repository?.id === repository.id && repository.id) return;
             if (!data.repository && options.allowUnlinked?.includes(name)) return;
             throw new Error(data.repository ? 'linked to another repository' : 'missing repository link');
         }
         await verifyOwner();
-        const versions = await github.paginate(`GET ${path}/versions`, {...args, per_page: 100});
+        const versions = await reader.paginate(`GET ${path}/versions`, {...args, per_page: 100});
         const namesOf = row => {
             const names = image ? row.metadata?.container?.tags : [row.name];
             if (!Array.isArray(names) || names.some(tag => typeof tag !== 'string' || !tag)) {
@@ -268,6 +269,17 @@ async function cleanupRelease(api, version, options = {}) {
 
 module.exports = cleanupRelease;
 module.exports.workflow = async function workflow(api, env) {
+    if (env.DRY_RUN === 'true' && env.PACKAGE_READER) {
+        // github-script supplies an authenticated Octokit instance with the pagination plugin.
+        // Give package reads their own client without changing the repository client's auth.
+        const Octokit = api.github.constructor;
+        const packageReader = new Octokit({auth: env.PACKAGE_READER, baseUrl: env.GITHUB_API_URL});
+        api = {...api, packageReader};
+    }
+    if (api.context.eventName === 'workflow_dispatch' && env.REQUIRE_ARTIFACT === 'true' &&
+        !releasePattern(env.VERSION_FORMAT).test(env.VERSION)) {
+        throw new Error('Manual audits require a stable version.');
+    }
     const result = await cleanupRelease(api, env.VERSION, {
         requireArtifact: env.REQUIRE_ARTIFACT === 'true',
         images: words(env.IMAGES), packages: words(env.PACKAGES), allowUnlinked: words(env.ALLOW_UNLINKED),
