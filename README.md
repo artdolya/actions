@@ -37,7 +37,7 @@ The caller can configure how PR tags are formed. Both `tag-pr.yml` and `version/
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `version_format` | `major.minor.patch` | Discover stable tags with this many numeric components. Use `major.minor` for tags such as `1.0`. |
-| `pr_base` | `current` | `current` uses the stable version on the PR's base branch. `next` increments the final component before adding the PR suffix. |
+| `pr_base` | `current` | `current` uses the stable version on the PR's base branch. `next` increments the final component before adding the PR suffix. For a repository without a stable tag, see [First version](#first-version). |
 | `pr_prefix` | `PR` | Literal text immediately before the PR number. It must be valid inside a Git tag. |
 | `pr_number_width` | `3` | Minimum digits in the PR number, from 0 to 255. Use 0 for no padding. |
 | `sequence_width` | `2` | Minimum digits in the PR sequence, from 0 to 255. Use 0 for no padding. |
@@ -98,7 +98,21 @@ With a full checkout, `version/stamp` discovers the highest numeric release tag 
   uses: artdolya/actions/version/stamp@master
 ```
 
-A push or manual run on `master` increments the final component of `version_format`. Use the same `version_format` for your PR and stable release workflows. For this repository, the next stable tag after `1.0` is `1.1`. When there is no matching release history, the three-component format starts from `0.0.1` and the two-component format starts from `0.0`. Use `push_tag: 'true'` after validation and grant `contents: write` to tag the commit. Serialize release tag writers in each repository so concurrent merges receive distinct versions. [This repository's tagging workflow](.github/workflows/bump.yml)
+A push or manual run on `master` increments the final component of `version_format`. Use the same `version_format` for your PR and stable release workflows. For this repository, the next stable tag after `1.0` is `1.1`. Use `push_tag: 'true'` after validation and grant `contents: write` to tag the commit. Serialize release tag writers in each repository so concurrent merges receive distinct versions. [This repository's tagging workflow](.github/workflows/bump.yml)
+
+### First version
+
+A repository without a release tag in the configured `version_format` has nothing to increment. Its first release on `master` gets the first version, and a PR with `pr_base: next` previews that release.
+
+| Without a release tag | `major.minor.patch` | `major.minor` |
+| --- | --- | --- |
+| First release on `master` | `0.0.1` | `0.1` |
+| First tagged head of PR 3, `pr_base: next` | `0.0.1-PR003-01` | `0.1-PR003-01` |
+| First tagged head of PR 3, `pr_base: current` | `0.0.1-PR003-01` | `0.0-PR003-01` |
+
+Once the first release exists, every version counts from the latest release tag. After `0.0.1`, the next release and the PRs on `next` use `0.0.2`.
+
+Only release tags set the version. PR tags count the builds of their own PR. Versions `1.1` and `1.2` of these actions started the three-component format at `0.0.2`. With `pr_base: next`, a PR that they tagged `0.0.2-PR003-02` gets `0.0.1-PR003-03` as its next tag, and the first release is `0.0.1`. To continue from `0.0.2` instead, publish the first release before upgrading.
 
 ## Install Terraform
 

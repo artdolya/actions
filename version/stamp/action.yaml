@@ -5,10 +5,10 @@ inputs:
     description: Base version matching version_format. Defaults to a release tag from the checked-out repository.
     required: false
   version_format:
-    description: Release version components (major.minor.patch or major.minor). A release bumps the last component.
+    description: Release version components (major.minor.patch or major.minor). A release bumps the last component. The first release of a repository without a release tag is 0.0.1, or 0.1 for major.minor.
     default: major.minor.patch
   pr_base:
-    description: Use the current release version (current) or increment its last component (next) for a PR tag.
+    description: Use the current release version (current) or increment its last component (next) for a PR tag. Without a release tag, next uses the first release version.
     default: current
   pr_prefix:
     description: Literal prefix immediately before the PR number.

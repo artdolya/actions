@@ -111,17 +111,68 @@ test('custom prefix and widths work for padded and overflowing numbers', t => {
     }
 });
 
+test('a repository without a release starts at its first version', t => {
+    const { git, commit, stamp } = repository(t);
+    const next = { INPUT_PR_BASE: 'next' };
+    const master = { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/master' };
+    const twoPart = { INPUT_VERSION_FORMAT: 'major.minor' };
+    // A PR on the next version previews the first release, and the first build on master is that release.
+    for (const event of ['pull_request', 'pull_request_target', 'workflow_run']) {
+        assert.deepEqual(stamp({ ...next, GITHUB_EVENT_NAME: event }), { status: 0, stderr: '', output: 'version=0.0.1-PR003-04' });
+    }
+    assert.equal(stamp({ ...next, INPUT_SEQUENCE: '' }).output, 'version=0.0.1-PR003-01');
+    for (const event of ['push', 'workflow_dispatch']) {
+        assert.deepEqual(stamp({ ...master, GITHUB_EVENT_NAME: event }), { status: 0, stderr: '', output: 'version=0.0.1' });
+    }
+    assert.equal(stamp({ ...twoPart, ...next }).output, 'version=0.1-PR003-04');
+    assert.equal(stamp({ ...twoPart, ...master }).output, 'version=0.1');
+    // A PR on the current version has no release to name and keeps the base it always had.
+    assert.equal(stamp({}).output, 'version=0.0.1-PR003-04');
+    assert.equal(stamp(twoPart).output, 'version=0.0-PR003-04');
+    // An explicit base version is a release to count from.
+    assert.equal(stamp({ ...next, INPUT_BASE_VERSION: '0.0.1' }).output, 'version=0.0.2-PR003-04');
+    assert.equal(stamp({ ...master, INPUT_BASE_VERSION: '0.0.1' }).output, 'version=0.0.2');
+    // So is the first release tag: from then on the next version is one step above the latest release.
+    git('tag', '0.0.1');
+    assert.equal(stamp(next).output, 'version=0.0.2-PR003-04');
+    assert.equal(stamp({}).output, 'version=0.0.1-PR003-04');
+    commit();
+    assert.equal(stamp(master).output, 'version=0.0.2');
+});
+
+test('PR tags never set the version of a repository without a release', t => {
+    const { git, commit, stamp } = repository(t);
+    // Tags of open PRs, left by a version of this action that numbered such a repository from 0.0.2.
+    for (const tag of ['0.0.2-PR003-01', '0.0.2-PR003-02', '0.0.2-PR005-01']) {
+        git('tag', tag);
+    }
+    const counted = { INPUT_PR_BASE: 'next', INPUT_SEQUENCE: '' };
+    const master = { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/master' };
+    // The PR moves to the first version and keeps its own count, so its next tag is a new name.
+    assert.equal(stamp(counted).output, 'version=0.0.1-PR003-03');
+    assert.equal(stamp(master).output, 'version=0.0.1');
+    // To keep counting from 0.0.2 instead, the repository needs the release tag 0.0.1.
+    git('tag', '0.0.1');
+    assert.equal(stamp(counted).output, 'version=0.0.2-PR003-03');
+    commit();
+    assert.equal(stamp(master).output, 'version=0.0.2');
+});
+
 test('master tagging publishes once and a rerun reuses that commit’s release tag', t => {
-    const { dir, git, stamp } = repository(t);
+    const { dir, git, commit, stamp } = repository(t);
     const origin = join(dir, 'origin.git');
     git('init', '--bare', origin);
     git('remote', 'add', 'origin', origin);
     const settings = { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/master', INPUT_PUSH_TAG: 'true' };
     const first = stamp(settings);
     assert.equal(first.status, 0, first.stderr);
-    assert.equal(first.output, 'version=0.0.2');
+    assert.equal(first.output, 'version=0.0.1');
     git('fetch', '--tags', 'origin');
-    assert.equal(stamp({ ...settings, GITHUB_EVENT_NAME: 'workflow_dispatch' }).output, 'version=0.0.2');
-    assert.equal(git('rev-list', '-1', '0.0.2'), git('rev-parse', 'HEAD'));
+    assert.equal(stamp({ ...settings, GITHUB_EVENT_NAME: 'workflow_dispatch' }).output, 'version=0.0.1');
+    assert.equal(git('rev-list', '-1', '0.0.1'), git('rev-parse', 'HEAD'));
+    // The next commit on master is the second release.
+    commit();
+    assert.equal(stamp(settings).output, 'version=0.0.2');
+    assert.equal(git('ls-remote', '--tags', 'origin', '0.0.2').split(/\s+/)[0], git('rev-parse', 'HEAD'));
     assert.equal(stamp({ ...settings, GITHUB_REF: 'refs/heads/feature' }).status, 1);
 });
