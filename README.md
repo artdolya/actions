@@ -8,10 +8,12 @@ Reusable GitHub Actions for versioning, pull request tags, .NET builds, and Terr
 | [dotnet](dotnet/README.md) | Build a .NET project, run tests, and pack or publish on release. |
 | [version/stamp](version/stamp/action.yaml) | Calculate a PR or release version and optionally tag a release commit on `master`. |
 | [tag-pr.yml](.github/workflows/tag-pr.yml) | Tag the current head of a pull request and return the tag to the caller. |
-| [cleanup-pr.yml](.github/workflows/cleanup-pr.yml) | Remove temporary Git tags and, optionally, linked GHCR image versions after a PR merges. |
+| [cleanup-pr.yml](.github/workflows/cleanup-pr.yml) | Remove temporary Git tags and optionally their prereleases after a PR merges. |
+| [audit-release.yml](.github/workflows/audit-release.yml) | Report superseded PR artifacts using read-only access after a stable publication or deployment. |
+| [cleanup-release.yml](.github/workflows/cleanup-release.yml) | Plan cleanup and optionally apply it after checking the inventory again. |
 | [terraform/setup](terraform/setup/action.yaml) | Install the Terraform CLI. The `terraform_version` input defaults to `1.17.2`. |
 
-The examples use `@master`. To test changes across branches, open the Actions PR first. Its **Tag this repository's PR** workflow runs the tests and tags the head commit. Use that exact tag after `@` in the consumer workflow. Each new Actions PR head gets its own tag, so the consumer can choose when to adopt it. Cleanup removes these temporary tags on merge. Update the consumer to the corresponding stable Actions tag when it becomes available.
+The examples use `@master` for readability. Pin callers to the full commit SHA of a tested release. To test changes across branches, open the Actions PR first. Its **Tag this repository's PR** workflow runs the tests and tags the head commit. Use that exact tag after `@` in the consumer workflow. Each new Actions PR head gets its own tag. After the merge, this repository's [master workflow](.github/workflows/bump.yml) stamps the release and removes superseded PR tags.
 
 ## Tag pull requests
 
@@ -67,7 +69,7 @@ The calling project controls GitHub Releases and package publishing. A release j
 
 ## Clean up a merged PR
 
-The cleanup workflow deletes tags matching the merged PR, such as `0.0.41-PR003-04`. When using a custom format, pass the same `version_format`, `pr_prefix`, `pr_number_width`, and `sequence_width` to cleanup. Projects that keep GitHub prereleases available after merge should retain their release tags.
+The cleanup workflow deletes tags matching the merged PR, such as `0.0.41-PR003-04`. It keeps any tag backing a retained release. Set `releases: true` to remove matching drafts and prereleases before their tags. When using a custom format, pass the same `version_format`, `pr_prefix`, `pr_number_width`, and `sequence_width` to cleanup.
 
 ```yaml
 name: Clean up PR
@@ -84,7 +86,34 @@ jobs:
       contents: write
 ```
 
-For GHCR cleanup, pass organization-owned container package names in the multiline `images` input and grant `packages: write` on the job. The repository must have package admin access. Cleanup verifies the link to the caller and removes a digest only when every tag on it belongs to the merged PR.
+Keep registry versions until a stable release replaces them. A deployment might still run a PR image or restore a PR package. Remove the deprecated `images` input from merge jobs before upgrading.
+
+## Audit a stable release
+
+Add this job after the last successful publication or deployment check. The reusable audit has read-only permissions throughout, including when called from another reusable workflow.
+
+```yaml
+  audit:
+    needs: publish
+    if: github.event_name == 'release' && github.event.action == 'published' && !github.event.release.prerelease && !github.event.release.draft
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+    uses: artdolya/actions/.github/workflows/audit-release.yml@master
+    with:
+      packages: ${{ needs.publish.outputs.packages }}
+```
+
+Supply whitespace-separated NuGet names in `packages` or GHCR names in `images`. Passing a published image reference such as `ghcr.io/example/app@sha256:…` also checks the stable tag against that digest. Empty output fails the audit. For a tags-only repository, set `require_artifact: false`. Use `tags: false` to skip Git tags and GitHub releases.
+
+The audit checks the release against the default branch and looks for a stable replacement in each package. A candidate must belong to a closed PR targeting this version or earlier. The release must contain the merge commit of a merged PR. Every alias of a container digest must qualify. Untagged versions stay in the registry. The summary lists each candidate and each reason to keep an artifact.
+
+## Apply a reviewed cleanup
+
+Use `cleanup-release.yml` only in a separately authorized job with `contents: write`, `packages: write` and `pull-requests: read`. It runs the same read-only audit first. Its default `dry_run: true` stops there. To apply, set `dry_run: false` and supply the PR versions and image digests still referenced by branches and deployments in `protected_versions`, separated by whitespace. Use `none` only after verifying an empty inventory. A changed plan blocks deletion.
+
+The caller needs admin access to each affected package. A missing repository link blocks cleanup unless the verified package name appears in `allow_unlinked`. A link to another repository always blocks cleanup.
 
 ## Stamp a version
 

@@ -15,16 +15,34 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.stamp.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Test PR tagging and version stamping
-        run: node --test .github/scripts/tag-pr.test.js version/stamp/stamp.test.js
+      - name: Test PR tagging, version stamping and cleanup
+        run: node --test .github/scripts/tag-pr.test.js .github/scripts/cleanup-release.test.js version/stamp/stamp.test.js
 
       - name: Tag the commit
+        id: stamp
         uses: ./version/stamp
         with:
           push_tag: 'true'
           version_format: major.minor
+
+  # GitHub blocks pull_request_target in public repositories, so a workflow that starts when a PR closes cannot
+  # clean up here. The release that holds a PR's merge replaces its tags, and this job removes them.
+  cleanup:
+    name: Clean up the tags of released PRs
+    needs: tag
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: read
+    uses: ./.github/workflows/cleanup-release.yml
+    with:
+      version: ${{ needs.tag.outputs.version }}
+      version_format: major.minor
+      dry_run: false
